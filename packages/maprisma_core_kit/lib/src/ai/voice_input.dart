@@ -175,8 +175,24 @@ final class VoiceLineSplitter extends StreamTransformerBase<List<int>, String> {
   }
 }
 
+/// Formats a user-facing dictation error message template containing `{0}` placeholders.
+typedef VoiceMessageFormatter = String Function(String template, List<Object?> values);
+
+String _defaultVoiceFormat(String template, List<Object?> values) =>
+    template.replaceAllMapped(RegExp(r'\{(\d+)\}'), (m) {
+      final index = int.parse(m[1]!);
+      return index < values.length ? '${values[index]}' : m[0]!;
+    });
+
 /// Discovery and session entry point for `maprisma-voice`.
 abstract final class VoiceInput {
+  /// Optional translator/formatter for user-facing error messages (`'The voice service did not answer.'`,
+  /// `'maprisma-voice ended ({0}).'`, `'maprisma-voice is not installed'`).
+  static VoiceMessageFormatter? formatMessage;
+
+  static String _msg(String template, [List<Object?> values = const []]) =>
+      (formatMessage ?? _defaultVoiceFormat)(template, values);
+
   /// Test environment override (`HOME`, `PATH`). Under `FLUTTER_TEST=true`, the real
   /// system binary is never invoked unless this is explicitly set.
   static Map<String, String>? environment;
@@ -297,7 +313,7 @@ abstract final class VoiceInput {
   /// Starts a dictation session for [appId]. Throws [StateError] if `maprisma-voice` is not found.
   static Future<VoiceSession> start({required String appId, String? language, bool release = true}) async {
     final exe = executable();
-    if (exe == null) throw StateError('maprisma-voice is not installed');
+    if (exe == null) throw StateError(_msg('maprisma-voice is not installed'));
     final args = <String>[
       'dictate',
       '--events',
@@ -329,7 +345,7 @@ final class VoiceSession {
       if (_stdoutClosed) _end();
     });
     _watch = Timer(VoiceInput.startTimeout, () {
-      if (!_started) _fail('timeout', 'The voice service did not answer.');
+      if (!_started) _fail('timeout', VoiceInput._msg('The voice service did not answer.'));
     });
   }
 
@@ -384,7 +400,12 @@ final class VoiceSession {
     if (_closed) return;
     final why = utf8.decode(_stderr, allowMalformed: true).trim();
     if (_exit != 0 && !_errored) {
-      _emit(VoiceError('exited', why.isEmpty ? 'maprisma-voice ended ($_exit).' : why.split('\n').last));
+      _emit(
+        VoiceError(
+          'exited',
+          why.isEmpty ? VoiceInput._msg('maprisma-voice ended ({0}).', [_exit]) : why.split('\n').last,
+        ),
+      );
     }
     _emit(const VoiceClosed('exited'));
   }
@@ -410,7 +431,7 @@ final class VoiceSession {
     _write('finish\n');
     _watch?.cancel();
     _watch = Timer(VoiceInput.finishTimeout, () {
-      if (!_closed) _fail('timeout', 'The voice service did not answer.');
+      if (!_closed) _fail('timeout', VoiceInput._msg('The voice service did not answer.'));
     });
   }
 

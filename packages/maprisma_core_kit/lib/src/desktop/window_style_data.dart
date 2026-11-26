@@ -13,6 +13,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import '../files/paths.dart';
+import '../files/private_files.dart';
 
 const windowStyles = ['solid', 'transparent', 'glassy', 'follow'];
 const glassyAlpha = 0.6;
@@ -27,6 +28,12 @@ String windowsFilePath([Map<String, String>? env]) => '${xdgConfigHome(env)}/map
 Map<String, dynamic> readWindowsFile([Map<String, String>? env]) {
   final path = windowsFilePath(env);
   try {
+    if (Platform.isLinux) {
+      final text = readRegularNoFollow(path, maxBytes: _maxBytes);
+      if (text.isEmpty) return {};
+      final value = jsonDecode(text);
+      return value is Map<String, dynamic> ? value : {};
+    }
     if (FileSystemEntity.typeSync(path, followLinks: false) != FileSystemEntityType.file) return {};
     final file = File(path).openSync();
     try {
@@ -71,14 +78,25 @@ double windowAlpha(String resolved) => switch (resolved) {
   _ => 1.0,
 };
 
-/// Writes one key to `windows.json`, preserving all other keys; creates parent directory
-/// and atomically replaces the file via a temporary sibling + rename.
+/// Writes one key to `windows.json`, preserving all other keys.
+///
+/// On Linux, creates the folder privately (`0700` when missing), serializes concurrent
+/// read-modify-writes under `windows.lock` (`flock`), and replaces `windows.json`
+/// atomically with mode `0600` (`O_NOFOLLOW | O_EXCL` + `fsync` + rename).
 Future<void> writeWindowsSetting(String key, Object value, [Map<String, String>? env]) async {
   final path = windowsFilePath(env);
   final dir = Directory(File(path).parent.path);
+  if (Platform.isLinux) {
+    makePrivateFolder(dir.path);
+    withFileLock('${dir.path}/windows.lock', () {
+      final settings = readWindowsFile(env)..[key] = value;
+      atomicPrivateWrite(path, '${const JsonEncoder.withIndent('  ').convert(settings)}\n');
+    });
+    return;
+  }
   await dir.create(recursive: true);
   final settings = readWindowsFile(env)..[key] = value;
-  final tmp = File('$path.$pid.tmp');
+  final tmp = File('$path.$pid.${DateTime.now().microsecondsSinceEpoch}.tmp');
   await tmp.writeAsString('${const JsonEncoder.withIndent('  ').convert(settings)}\n', flush: true);
   await tmp.rename(path);
 }

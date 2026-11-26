@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:maprisma_core_kit/net.dart';
@@ -11,6 +12,37 @@ final class _EtagFetcher implements Fetcher {
     etags.add(etag);
     return etag == '"e1"' ? Reply(304, '') : Reply(200, '{"a":1}', etag: '"e1"', next: 'https://api.example/p2');
   }
+}
+
+SecurityContext _makeSelfSignedContext(Directory dir) {
+  final certPath = p.join(dir.path, 'cert.pem');
+  final keyPath = p.join(dir.path, 'key.pem');
+  final res = Process.runSync('openssl', [
+    'req',
+    '-x509',
+    '-newkey',
+    'rsa:2048',
+    '-keyout',
+    keyPath,
+    '-out',
+    certPath,
+    '-days',
+    '1',
+    '-nodes',
+    '-subj',
+    '/CN=127.0.0.1',
+  ]);
+  if (res.exitCode != 0) {
+    throw StateError('openssl failed: ${res.stderr}');
+  }
+  return SecurityContext()
+    ..useCertificateChain(certPath)
+    ..usePrivateKey(keyPath);
+}
+
+IoFetcher _loopbackFetcher({Duration timeout = const Duration(seconds: 5), int maxRedirects = 3}) {
+  final client = HttpClient()..badCertificateCallback = (_, _, _) => true;
+  return IoFetcher(timeout: timeout, maxRedirects: maxRedirects, client: client);
 }
 
 void main() {
@@ -35,6 +67,141 @@ void main() {
     );
   });
 
+  group('IoFetcher loopback HTTPS invariants', () {
+    late SecurityContext tls;
+    setUp(() => tls = _makeSelfSignedContext(tmp));
+
+    test('refuses https -> http redirect', () async {
+      final server = await HttpServer.bindSecure(InternetAddress.loopbackIPv4, 0, tls);
+      addTearDown(server.close);
+      server.listen((req) {
+        req.response.statusCode = HttpStatus.found;
+        req.response.headers.set(HttpHeaders.locationHeader, 'http://127.0.0.1:80/insecure');
+        req.response.close();
+      });
+
+      final fetcher = _loopbackFetcher();
+      addTearDown(fetcher.close);
+      await expectLater(
+        fetcher.get('https://127.0.0.1:${server.port}/start'),
+        throwsA(isA<FetchError>().having((e) => e.message, 'message', contains('Only https'))),
+      );
+    });
+
+    test('strips Authorization, Proxy-Authorization, and Cookie on cross-origin redirect, keeps on same-origin', () async {
+      final seenSame = <String, String?>{};
+      final seenCross = <String, String?>{};
+
+      final server2 = await HttpServer.bindSecure(InternetAddress.loopbackIPv4, 0, tls);
+      addTearDown(server2.close);
+      server2.listen((req) {
+        seenCross['authorization'] = req.headers.value(HttpHeaders.authorizationHeader);
+        seenCross['proxy-authorization'] = req.headers.value('proxy-authorization');
+        seenCross['cookie'] = req.headers.value(HttpHeaders.cookieHeader);
+        seenCross['x-custom'] = req.headers.value('x-custom');
+        req.response.write('cross-ok');
+        req.response.close();
+      });
+
+      final server1 = await HttpServer.bindSecure(InternetAddress.loopbackIPv4, 0, tls);
+      addTearDown(server1.close);
+      server1.listen((req) {
+        if (req.uri.path == '/same') {
+          req.response.statusCode = HttpStatus.found;
+          req.response.headers.set(HttpHeaders.locationHeader, '/same-dest');
+          req.response.close();
+        } else if (req.uri.path == '/same-dest') {
+          seenSame['authorization'] = req.headers.value(HttpHeaders.authorizationHeader);
+          seenSame['proxy-authorization'] = req.headers.value('proxy-authorization');
+          seenSame['cookie'] = req.headers.value(HttpHeaders.cookieHeader);
+          req.response.write('same-ok');
+          req.response.close();
+        } else {
+          req.response.statusCode = HttpStatus.found;
+          req.response.headers.set(HttpHeaders.locationHeader, 'https://127.0.0.1:${server2.port}/final');
+          req.response.close();
+        }
+      });
+
+      final fetcher = _loopbackFetcher();
+      addTearDown(fetcher.close);
+      const authHeaders = {
+        'Authorization': 'Bearer secret-token',
+        'Proxy-Authorization': 'Basic proxy-creds',
+        'Cookie': 'session=abc',
+        'X-Custom': 'keep-me',
+      };
+
+      final sameReply = await fetcher.get('https://127.0.0.1:${server1.port}/same', headers: authHeaders);
+      expect(sameReply.body, 'same-ok');
+      expect(seenSame['authorization'], 'Bearer secret-token');
+      expect(seenSame['proxy-authorization'], 'Basic proxy-creds');
+      expect(seenSame['cookie'], 'session=abc');
+
+      final crossReply = await fetcher.get('https://127.0.0.1:${server1.port}/cross', headers: authHeaders);
+      expect(crossReply.body, 'cross-ok');
+      expect(seenCross['authorization'], isNull);
+      expect(seenCross['proxy-authorization'], isNull);
+      expect(seenCross['cookie'], isNull);
+      expect(seenCross['x-custom'], 'keep-me');
+    });
+
+    test('enforces redirect count limit', () async {
+      final server = await HttpServer.bindSecure(InternetAddress.loopbackIPv4, 0, tls);
+      addTearDown(server.close);
+      server.listen((req) {
+        final step = int.parse(req.uri.path.substring(1));
+        if (step > 0) {
+          req.response.statusCode = HttpStatus.found;
+          req.response.headers.set(HttpHeaders.locationHeader, '/${step - 1}');
+        } else {
+          req.response.write('reached');
+        }
+        req.response.close();
+      });
+
+      final fetcher = _loopbackFetcher(maxRedirects: 2);
+      addTearDown(fetcher.close);
+      expect((await fetcher.get('https://127.0.0.1:${server.port}/2')).body, 'reached');
+      await expectLater(
+        fetcher.get('https://127.0.0.1:${server.port}/3'),
+        throwsA(isA<FetchError>().having((e) => e.message, 'message', contains('Too many redirects'))),
+      );
+    });
+
+    test('enforces maxBytes cap and aborts on timeout', () async {
+      final server = await HttpServer.bindSecure(InternetAddress.loopbackIPv4, 0, tls);
+      addTearDown(() => server.close(force: true));
+      server.listen((req) async {
+        if (req.uri.path == '/big') {
+          req.response.write('x' * 500);
+          await req.response.close();
+        } else if (req.uri.path == '/slow') {
+          req.response.write('start');
+          await req.response.flush();
+          await Future<void>.delayed(const Duration(seconds: 5));
+          try {
+            await req.response.close();
+          } on Object {
+            // client aborted
+          }
+        }
+      });
+
+      final fetcher = _loopbackFetcher(timeout: const Duration(milliseconds: 200));
+      addTearDown(fetcher.close);
+
+      await expectLater(
+        fetcher.get('https://127.0.0.1:${server.port}/big', maxBytes: 100),
+        throwsA(isA<FetchError>().having((e) => e.message, 'message', contains('too large'))),
+      );
+      await expectLater(
+        fetcher.get('https://127.0.0.1:${server.port}/slow'),
+        throwsA(isA<FetchError>().having((e) => e.message, 'message', contains('in time'))),
+      );
+    });
+  });
+
   test('EtagCache stores entries privately and Net serves 304 from cache', () async {
     final cacheDir = p.join(tmp.path, 'cache');
     final f = _EtagFetcher();
@@ -53,19 +220,43 @@ void main() {
     expect(FileStat.statSync(cacheDir).mode & 0x1ff, 0x1c0);
   });
 
-  test('Gate bounds concurrent executions to limit', () async {
+  test('Gate never exceeds limit even when newcomers arrive during waiter wakeup handoff', () async {
     expect(() => Gate(0), throwsArgumentError);
     final gate = Gate(2);
-    var running = 0, peak = 0;
-    await Future.wait([
-      for (var i = 0; i < 6; i++)
+    var active = 0, peak = 0;
+
+    final firstDone = Completer<void>();
+    final futures = <Future<void>>[];
+
+    // Start 2 jobs filling both slots, plus 2 queued waiters.
+    for (var i = 0; i < 4; i++) {
+      futures.add(
         gate.run(() async {
-          running++;
-          if (running > peak) peak = running;
-          await Future<void>.delayed(const Duration(milliseconds: 10));
-          running--;
+          active++;
+          if (active > peak) peak = active;
+          if (i == 0) {
+            await firstDone.future;
+          } else {
+            await Future<void>.delayed(const Duration(milliseconds: 10));
+          }
+          active--;
         }),
-    ]);
-    expect(peak, 2);
+      );
+    }
+
+    // Complete job 0 and synchronously enqueue a newcomer before microtasks flush.
+    firstDone.complete();
+    futures.add(
+      gate.run(() async {
+        active++;
+        if (active > peak) peak = active;
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+        active--;
+      }),
+    );
+
+    await Future.wait(futures);
+    expect(peak, lessThanOrEqualTo(2));
+    expect(active, 0);
   });
 }

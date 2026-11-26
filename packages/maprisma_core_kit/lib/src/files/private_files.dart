@@ -22,6 +22,25 @@ const _oNonblock = 0x800;
 const _oDirectory = 0x10000;
 const _oNofollow = 0x20000;
 const _oCloexec = 0x80000;
+const _lockEx = 2;
+const _lockNb = 4;
+const _eAgain = 11; // EAGAIN == EWOULDBLOCK on Linux
+
+/// Formats a user-facing error template containing `{0}`, `{1}`, ... placeholders.
+typedef FileMessageFormatter = String Function(String template, List<Object?> values);
+
+String _defaultFormat(String template, List<Object?> values) =>
+    template.replaceAllMapped(RegExp(r'\{(\d+)\}'), (m) {
+      final index = int.parse(m[1]!);
+      return index < values.length ? '${values[index]}' : m[0]!;
+    });
+
+/// Optional global translator/formatter for user-facing error messages thrown by
+/// `private_files.dart` (e.g. set `privateFilesMessageFormatter = i18n.trf;` at startup).
+FileMessageFormatter? privateFilesMessageFormatter;
+
+String _msg(String template, [List<Object?> values = const [], FileMessageFormatter? override]) =>
+    (override ?? privateFilesMessageFormatter ?? _defaultFormat)(template, values);
 
 /// Lazy Linux libc handle so importing this library never fails on non-Linux.
 final class _Libc {
@@ -34,12 +53,15 @@ final class _Libc {
     free = _lib.lookupFunction<Void Function(Pointer<Void>), void Function(Pointer<Void>)>('free');
     mkdtemp = _lib
         .lookupFunction<Pointer<Uint8> Function(Pointer<Uint8>), Pointer<Uint8> Function(Pointer<Uint8>)>('mkdtemp');
-    open = _lib
-        .lookupFunction<Int32 Function(Pointer<Uint8>, Int32, Uint32), int Function(Pointer<Uint8>, int, int)>('open');
-    openAt = _lib
-        .lookupFunction<Int32 Function(Int32, Pointer<Uint8>, Int32, Uint32), int Function(int, Pointer<Uint8>, int, int)>(
-          'openat',
-        );
+    // POSIX open(2) and openat(2) are variadic; use VarArgs for ABI correctness across architectures.
+    open = _lib.lookupFunction<
+      Int32 Function(Pointer<Uint8>, Int32, VarArgs<(Uint32,)>),
+      int Function(Pointer<Uint8>, int, int)
+    >('open');
+    openAt = _lib.lookupFunction<
+      Int32 Function(Int32, Pointer<Uint8>, Int32, VarArgs<(Uint32,)>),
+      int Function(int, Pointer<Uint8>, int, int)
+    >('openat');
     unlinkAt = _lib
         .lookupFunction<Int32 Function(Int32, Pointer<Uint8>, Int32), int Function(int, Pointer<Uint8>, int)>('unlinkat');
     renameAt = _lib.lookupFunction<
@@ -97,13 +119,13 @@ final class _Libc {
 
 Pointer<Uint8> _allocate(int bytes) {
   final ptr = _Libc.instance.malloc(bytes).cast<Uint8>();
-  if (ptr.address == 0) throw StateError('Cannot allocate a file buffer.');
+  if (ptr.address == 0) throw StateError(_msg('Cannot allocate a file buffer.'));
   return ptr;
 }
 
 Pointer<Uint8> _text(String text) {
   final bytes = utf8.encode(text);
-  if (bytes.contains(0)) throw ArgumentError('Invalid file path.');
+  if (bytes.contains(0)) throw ArgumentError(_msg('Invalid file path.'));
   final ptr = _allocate(bytes.length + 1);
   ptr.asTypedList(bytes.length + 1)
     ..setAll(0, bytes)
@@ -180,6 +202,8 @@ bool chmodPath(String path, int mode) {
 }
 
 /// Finds the first executable, non-directory [program] on `PATH` (like `shutil.which`).
+///
+/// Empty `PATH` segments are skipped and never treated as the current working directory.
 String? whichCommand(String program, [Map<String, String>? environment]) {
   if (program.isEmpty || program.contains('\x00')) return null;
   if (program.contains('/')) {
@@ -188,7 +212,8 @@ String? whichCommand(String program, [Map<String, String>? environment]) {
   final env = environment ?? Platform.environment;
   final path = env['PATH'] ?? '/bin:/usr/bin';
   for (final dir in path.split(':')) {
-    final candidate = '${dir.isEmpty ? '.' : dir}/$program';
+    if (dir.isEmpty) continue;
+    final candidate = '$dir/$program';
     if (FileSystemEntity.typeSync(candidate) != FileSystemEntityType.notFound &&
         !FileSystemEntity.isDirectorySync(candidate) &&
         executableByUser(candidate)) {
@@ -198,12 +223,7 @@ String? whichCommand(String program, [Map<String, String>? environment]) {
   return null;
 }
 
-/// Runs [body] while holding an exclusive `flock(LOCK_EX)` on [lockPath].
-///
-/// The lock file is opened with `O_WRONLY|O_CREAT|O_NOFOLLOW|O_CLOEXEC` at mode
-/// `0600` and verified on the opened descriptor to be a regular file owned by
-/// this user before locking.
-T withFileLock<T>(String lockPath, T Function() body) {
+int _openLockFd(String lockPath, {FileMessageFormatter? formatMessage}) {
   final libc = _Libc.instance;
   final name = _text(lockPath);
   int fd;
@@ -212,19 +232,72 @@ T withFileLock<T>(String lockPath, T Function() body) {
   } finally {
     libc.free(name.cast());
   }
-  if (fd < 0) throw FileSystemException('Could not open the lock', lockPath, _lastError());
+  if (fd < 0) throw FileSystemException(_msg('Could not open the lock', const [], formatMessage), lockPath, _lastError());
+  final info = fileIdentity('', fd: fd);
+  if (info == null || info.mode & 0xf000 != 0x8000 || info.uid != fileOwnerUid || libc.fchmod(fd, 0x180) != 0) {
+    libc.close(fd);
+    throw FileSystemException(_msg('Unsafe lock', const [], formatMessage), lockPath);
+  }
+  return fd;
+}
+
+/// Synchronously runs [body] while holding an exclusive `flock(LOCK_EX)` on [lockPath].
+///
+/// Throws [ArgumentError] if [body] returns a [Future] (use [withFileLockAsync] or
+/// [tryWithFileLock] for async critical sections so the lock is not released early).
+T withFileLock<T>(String lockPath, T Function() body, {FileMessageFormatter? formatMessage}) {
+  final libc = _Libc.instance;
+  final fd = _openLockFd(lockPath, formatMessage: formatMessage);
   try {
-    final info = fileIdentity('', fd: fd);
-    if (info == null ||
-        info.mode & 0xf000 != 0x8000 ||
-        info.uid != fileOwnerUid ||
-        libc.fchmod(fd, 0x180) != 0) {
-      throw FileSystemException('Unsafe lock', lockPath);
+    if (libc.flock(fd, _lockEx) != 0) {
+      throw FileSystemException(_msg('Could not lock', const [], formatMessage), lockPath, _lastError());
     }
-    if (libc.flock(fd, 2) != 0) {
-      throw FileSystemException('Could not lock', lockPath, _lastError());
+    final result = body();
+    if (result is Future) {
+      throw ArgumentError('withFileLock requires a synchronous callback; use withFileLockAsync or tryWithFileLock.');
     }
-    return body();
+    return result;
+  } finally {
+    libc.close(fd);
+  }
+}
+
+/// Asynchronously runs [action] while holding an exclusive `flock(LOCK_EX)` on [lockPath],
+/// releasing and closing the descriptor in `finally` after [action] completes.
+Future<T> withFileLockAsync<T>(
+  String lockPath,
+  Future<T> Function() action, {
+  FileMessageFormatter? formatMessage,
+}) async {
+  final libc = _Libc.instance;
+  final fd = _openLockFd(lockPath, formatMessage: formatMessage);
+  try {
+    if (libc.flock(fd, _lockEx) != 0) {
+      throw FileSystemException(_msg('Could not lock', const [], formatMessage), lockPath, _lastError());
+    }
+    return await action();
+  } finally {
+    libc.close(fd);
+  }
+}
+
+/// Non-blocking exclusive file lock (`flock(LOCK_EX | LOCK_NB)`): returns `null` immediately
+/// when [lockPath] is already locked by another handle/process; otherwise holds the lock
+/// across `await action()` and releases it in `finally`.
+Future<T?> tryWithFileLock<T>(
+  String lockPath,
+  Future<T> Function() action, {
+  FileMessageFormatter? formatMessage,
+}) async {
+  final libc = _Libc.instance;
+  final fd = _openLockFd(lockPath, formatMessage: formatMessage);
+  try {
+    if (libc.flock(fd, _lockEx | _lockNb) != 0) {
+      final err = _lastError();
+      if (err.errorCode == _eAgain) return null;
+      throw FileSystemException(_msg('Could not lock', const [], formatMessage), lockPath, err);
+    }
+    return await action();
   } finally {
     libc.close(fd);
   }
@@ -243,24 +316,28 @@ bool ownFolder(String path) {
 }
 
 /// Verifies [path] is a real (non-symlink) directory owned by this account with exact mode `0700`.
-void requirePrivateFolder(String path) {
+void requirePrivateFolder(String path, {FileMessageFormatter? formatMessage}) {
   final s = fileIdentity(path);
   if (s == null || s.uid != fileOwnerUid || s.mode & 0xf000 != 0x4000 || s.mode & 0xfff != 0x1c0) {
-    throw FileSystemException('Expected own private 0700 folder', path);
+    throw FileSystemException(_msg('Expected own private 0700 folder', const [], formatMessage), path);
   }
 }
 
 /// Creates an empty private temporary directory with mode `0700` set atomically by `mkdtemp(3)`.
-Directory createPrivateTempDirectory({String prefix = 'maprisma-'}) {
+Directory createPrivateTempDirectory({String prefix = 'maprisma-', FileMessageFormatter? formatMessage}) {
   if (prefix.contains('/') || prefix.contains('\u0000')) {
-    throw ArgumentError('Invalid temporary folder prefix.');
+    throw ArgumentError(_msg('Invalid temporary folder prefix.', const [], formatMessage));
   }
   final libc = _Libc.instance;
   final template = '${Directory.systemTemp.path}/${prefix}XXXXXX';
   final ptr = _text(template);
   try {
     if (libc.mkdtemp(ptr).address == 0) {
-      throw FileSystemException('Cannot create a private temporary folder.', template, _lastError());
+      throw FileSystemException(
+        _msg('Cannot create a private temporary folder.', const [], formatMessage),
+        template,
+        _lastError(),
+      );
     }
     return Directory(utf8.decode(ptr.asTypedList(utf8.encode(template).length)));
   } finally {
@@ -280,7 +357,7 @@ Uint8List? readRegularBytes(
   bool follow = false,
   bool requireOwner = false,
 }) {
-  if (maxBytes < 0) throw ArgumentError('Invalid file size limit.');
+  if (maxBytes < 0) throw ArgumentError(_msg('Invalid file size limit.'));
   try {
     if (!follow && FileSystemEntity.typeSync(path, followLinks: false) != FileSystemEntityType.file) {
       return null;
@@ -332,50 +409,76 @@ String readRegularNoFollow(String path, {int maxBytes = 512 * 1024, bool require
 
 /// Own regular `O_NOFOLLOW` descriptor; an exclusive non-blocking advisory lock
 /// survives until [close].
+///
+/// When [exclusive] is `true`, closing without [publish] automatically unlinks
+/// the temporary file so failed writes never leave orphaned staging files behind.
 class StagingFile {
-  StagingFile(String path, {bool resume = true, bool exclusive = false, int mode = 0x180}) : path = path {
+  StagingFile(
+    this.path, {
+    bool resume = true,
+    bool exclusive = false,
+    int mode = 0x180,
+    FileMessageFormatter? formatMessage,
+  }) : _exclusive = exclusive,
+       _format = formatMessage {
     final libc = _Libc.instance;
     final name = _text(path);
     try {
       fd = libc.open(name, _oRdwr | _oNofollow | _oCloexec | _oNonblock | _oCreat | _oExcl, mode);
-      if (fd < 0 && !exclusive) {
+      if (fd >= 0) {
+        _created = true;
+      } else if (!exclusive) {
         fd = libc.open(name, _oRdwr | _oNofollow | _oCloexec | _oNonblock, mode);
       }
     } finally {
       libc.free(name.cast());
     }
-    if (fd < 0) throw FileSystemException('Cannot open staging file', path, _lastError());
+    if (fd < 0) throw FileSystemException(_msg('Cannot open staging file', const [], _format), path, _lastError());
     final info = fileIdentity('', fd: fd);
     if (info == null || info.uid != fileOwnerUid || info.links != 1 || info.mode & 0xf000 != 0x8000) {
       close();
       throw FileSystemException(
-        "${File(path).uri.pathSegments.last} is not this account's own regular file; remove it and try again",
+        _msg("{0} is not this account's own regular file; remove it and try again", [
+          File(path).uri.pathSegments.last,
+        ], _format),
         path,
       );
     }
     if (libc.fchmod(fd, info.mode & mode & 0x1ff) != 0) {
+      final err = _lastError();
       close();
-      throw FileSystemException('Cannot set private file permissions', path, _lastError());
+      throw FileSystemException(_msg('Cannot set private file permissions', const [], _format), path, err);
     }
     inode = info.inode;
     device = info.device;
-    if (libc.flock(fd, 2 | 4) != 0) {
+    if (libc.flock(fd, _lockEx | _lockNb) != 0) {
       close();
-      throw StateError('${File(path).uri.pathSegments.last} is locked by another process');
+      throw StateError(_msg('{0} is locked by another process', [File(path).uri.pathSegments.last], _format));
     }
-    if (!resume) truncate();
+    if (!resume) {
+      try {
+        truncate();
+      } catch (_) {
+        close();
+        rethrow;
+      }
+    }
   }
 
   final String path;
+  final bool _exclusive;
+  final FileMessageFormatter? _format;
   late int fd;
   late int inode;
   late int device;
+  bool _created = false;
+  bool _published = false;
 
   int get size => fileIdentity('', fd: fd)!.size;
 
   void truncate() {
     if (_Libc.instance.ftruncate(fd, 0) != 0) {
-      throw FileSystemException('Cannot empty staging file', path, _lastError());
+      throw FileSystemException(_msg('Cannot empty staging file', const [], _format), path, _lastError());
     }
   }
 
@@ -388,7 +491,9 @@ class StagingFile {
       var offset = 0;
       while (offset < bytes.length) {
         final n = libc.write(fd, buffer + offset, bytes.length - offset);
-        if (n <= 0) throw FileSystemException('Cannot write staging file', path, _lastError());
+        if (n <= 0) {
+          throw FileSystemException(_msg('Cannot write staging file', const [], _format), path, _lastError());
+        }
         offset += n;
       }
     } finally {
@@ -398,16 +503,17 @@ class StagingFile {
 
   void seekEnd() {
     if (_Libc.instance.lseek(fd, 0, 2) < 0) {
-      throw FileSystemException('Cannot resume staging file', path, _lastError());
+      throw FileSystemException(_msg('Cannot resume staging file', const [], _format), path, _lastError());
     }
   }
 
   void publish(String target) {
     final now = fileIdentity(path);
     if (_Libc.instance.fsync(fd) != 0 || now?.inode != inode || now?.device != device) {
-      throw StateError('$path was replaced while writing; nothing was kept');
+      throw StateError(_msg('{0} was replaced while writing; nothing was kept', [path], _format));
     }
     File(path).renameSync(target);
+    _published = true;
   }
 
   void close() {
@@ -415,30 +521,45 @@ class StagingFile {
       _Libc.instance.close(fd);
       fd = -1;
     }
+    if (_created && _exclusive && !_published) {
+      try {
+        File(path).deleteSync();
+      } on FileSystemException {
+        // already removed
+      }
+    }
   }
 }
 
 /// Exclusive `O_NOFOLLOW` temporary file (`0600` before the first byte), fsynced, then atomically renamed.
-void atomicPrivateWriteBytes(String path, List<int> bytes, {bool privateFolder = false}) {
+void atomicPrivateWriteBytes(
+  String path,
+  List<int> bytes, {
+  bool privateFolder = false,
+  FileMessageFormatter? formatMessage,
+}) {
   final dir = Directory(File(path).parent.path);
   if (!dir.existsSync()) {
     makePrivateFolder(dir.path);
   }
-  if (privateFolder) requirePrivateFolder(dir.path);
+  if (privateFolder) requirePrivateFolder(dir.path, formatMessage: formatMessage);
   final temp = '${dir.path}/.${File(path).uri.pathSegments.last}.$pid.${DateTime.now().microsecondsSinceEpoch}';
-  final output = StagingFile(temp, exclusive: true);
+  final output = StagingFile(temp, exclusive: true, formatMessage: formatMessage);
   try {
     output.add(bytes);
     output.publish(path);
   } finally {
     output.close();
-    if (File(temp).existsSync()) File(temp).deleteSync();
   }
 }
 
 /// Exclusive `O_NOFOLLOW` temporary UTF-8 file (`0600` before the first byte), fsynced, then atomically renamed.
-void atomicPrivateWrite(String path, String text, {bool privateFolder = false}) =>
-    atomicPrivateWriteBytes(path, utf8.encode(text), privateFolder: privateFolder);
+void atomicPrivateWrite(
+  String path,
+  String text, {
+  bool privateFolder = false,
+  FileMessageFormatter? formatMessage,
+}) => atomicPrivateWriteBytes(path, utf8.encode(text), privateFolder: privateFolder, formatMessage: formatMessage);
 
 /// Creates a new file only its owner can read (`0600` from the first byte): never
 /// through a symlink (`O_NOFOLLOW`) and never over an existing file (`O_EXCL`).
@@ -519,7 +640,7 @@ bool debugWriteReturnsZero = false;
 final class PrivateFolder {
   PrivateFolder._(this.path, this._fd);
 
-  factory PrivateFolder.open(String path) {
+  factory PrivateFolder.open(String path, {FileMessageFormatter? formatMessage}) {
     makePrivateFolder(path);
     final libc = _Libc.instance;
     final name = _text(path);
@@ -533,7 +654,11 @@ final class PrivateFolder {
     final info = fileIdentity('', fd: fd);
     if (info == null || info.mode & 0xf000 != 0x4000 || info.uid != fileOwnerUid || info.mode & 0x12 != 0) {
       libc.close(fd);
-      throw FileSystemException('not a private folder of yours', path, const OSError('Permission denied', 13));
+      throw FileSystemException(
+        _msg('not a private folder of yours', const [], formatMessage),
+        path,
+        const OSError('Permission denied', 13),
+      );
     }
     return PrivateFolder._(path, fd);
   }

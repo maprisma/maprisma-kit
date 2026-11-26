@@ -29,7 +29,7 @@ def resolve_ref(ref: str, repo_root: Path) -> str:
     if SHA40.match(ref):
         return ref
     result = subprocess.run(
-        ["git", "-C", str(repo_root), "rev-parse", f"{ref}^{{commit}}"],
+        ["git", "-C", str(repo_root), "rev-parse", "--verify", f"{ref}^{{commit}}"],
         capture_output=True,
         text=True,
         check=False,
@@ -38,7 +38,11 @@ def resolve_ref(ref: str, repo_root: Path) -> str:
         sha = result.stdout.strip()
         if SHA40.match(sha):
             return f"{sha} # {ref}"
-    return ref
+    print(
+        f"Error: cannot resolve maprisma-kit ref {ref!r} to a 40-char commit SHA in {repo_root}.",
+        file=sys.stderr,
+    )
+    raise SystemExit(1)
 
 
 def find_pubspecs(targets: list[Path]) -> list[Path]:

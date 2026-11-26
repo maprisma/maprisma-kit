@@ -27,6 +27,27 @@ void main() {
     expect(watcher.value, transparentAlpha);
   });
 
+  test('WindowStyleWatcher.refreshAll tolerates a listener disposing another watcher', () async {
+    final w1 = WindowStyleWatcher(every: const Duration(hours: 1), env: env);
+    final w2 = WindowStyleWatcher(every: const Duration(hours: 1), env: env);
+    final w3 = WindowStyleWatcher(every: const Duration(hours: 1), env: env);
+    addTearDown(w1.dispose);
+    addTearDown(w3.dispose);
+    var disposed = false;
+    w1.addListener(() {
+      if (!disposed) {
+        disposed = true;
+        w2.dispose();
+      }
+    });
+
+    await writeWindowsSetting('style', 'glassy', env);
+    expect(() => WindowStyleWatcher.refreshAll(), returnsNormally);
+    expect(disposed, isTrue);
+    expect(w1.value, glassyAlpha);
+    expect(w3.value, glassyAlpha);
+  });
+
   test('withWindowAlpha scales scaffold/cards and keeps floating dialogs/menus solid', () {
     final base = ThemeData.dark();
     expect(identical(withWindowAlpha(base, 1.0), base), isTrue);

@@ -7,6 +7,10 @@ import 'dart:typed_data';
 /// Runs [command] (argv-only, never through a shell) and returns its stdout bytes,
 /// capped at [maxBytes] and bounded by [timeout].
 ///
+/// When [includeParentEnvironment] is `true` (default), entries in [environment]
+/// overlay [Platform.environment] (preserving `PATH`, display variables, etc.).
+/// Set [includeParentEnvironment] to `false` for a completely isolated environment.
+///
 /// Returns `null` if [command] is empty, fails to start, exits with a code outside
 /// [okCodes] (an empty [okCodes] accepts any exit code), exceeds [maxBytes], or
 /// exceeds [timeout]. Stderr is drained and discarded; the process is killed with
@@ -17,6 +21,7 @@ Future<Uint8List?> readBoundedBytes(
   Duration timeout = const Duration(seconds: 1),
   Set<int> okCodes = const {0},
   Map<String, String>? environment,
+  bool includeParentEnvironment = true,
 }) async {
   if (command.isEmpty) return null;
   Process process;
@@ -25,7 +30,7 @@ Future<Uint8List?> readBoundedBytes(
       command.first,
       command.sublist(1),
       environment: environment,
-      includeParentEnvironment: environment == null,
+      includeParentEnvironment: includeParentEnvironment,
     );
   } on ProcessException {
     return null;
@@ -74,6 +79,7 @@ Future<String?> readBoundedText(
   Duration timeout = const Duration(seconds: 1),
   Set<int> okCodes = const {0},
   Map<String, String>? environment,
+  bool includeParentEnvironment = true,
 }) async {
   final bytes = await readBoundedBytes(
     command,
@@ -81,6 +87,7 @@ Future<String?> readBoundedText(
     timeout: timeout,
     okCodes: okCodes,
     environment: environment,
+    includeParentEnvironment: includeParentEnvironment,
   );
   return bytes == null ? null : utf8.decode(bytes, allowMalformed: true);
 }
@@ -92,8 +99,15 @@ Future<String?> readBoundedOutput(
   Duration timeout = const Duration(seconds: 1),
   Set<int> okCodes = const {0},
   Map<String, String>? environment,
-}) =>
-    readBoundedText(command, maxBytes: maxBytes, timeout: timeout, okCodes: okCodes, environment: environment);
+  bool includeParentEnvironment = true,
+}) => readBoundedText(
+  command,
+  maxBytes: maxBytes,
+  timeout: timeout,
+  okCodes: okCodes,
+  environment: environment,
+  includeParentEnvironment: includeParentEnvironment,
+);
 
 /// Runs [command] (argv-only) and captures `(exitCode, combinedStdoutAndStderr)`
 /// under a single byte cap ([maxBytes]) and [timeout].
@@ -108,6 +122,7 @@ Future<(int?, String)> runBounded(
   int maxBytes = 64 * 1024,
   Duration timeout = const Duration(seconds: 1),
   Map<String, String>? environment,
+  bool includeParentEnvironment = true,
   Future<bool> Function()? stopWhen,
   bool group = false,
 }) async {
@@ -118,7 +133,7 @@ Future<(int?, String)> runBounded(
       command.first,
       command.sublist(1),
       environment: environment,
-      includeParentEnvironment: environment == null,
+      includeParentEnvironment: includeParentEnvironment,
     );
   } on ProcessException {
     return (null, '');

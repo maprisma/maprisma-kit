@@ -14,6 +14,7 @@ import 'dart:io';
 import 'package:path/path.dart' as p;
 
 import '../files/paths.dart';
+import '../process/bounded.dart';
 
 /// Filesystem roots used by [desktopLook] and [readDesktopLook] (overridable in tests).
 final class LookPaths {
@@ -156,23 +157,13 @@ DesktopCommandRun _processRun(Map<String, String> environment, String program) =
     }
   }
   if (exe == null) return null;
-  final Process process;
-  try {
-    process = await Process.start(exe, args, environment: environment, includeParentEnvironment: false);
-  } on ProcessException {
-    return null;
-  }
-  unawaited(process.stdin.close());
-  final out = process.stdout.transform(utf8.decoder).join();
-  process.stderr.drain<void>().ignore();
-  try {
-    final code = await process.exitCode.timeout(timeout);
-    final text = await out.timeout(const Duration(seconds: 1));
-    return code == 0 ? text : null;
-  } on TimeoutException {
-    process.kill(ProcessSignal.sigkill);
-    return null;
-  }
+  return readBoundedText(
+    [exe, ...args],
+    maxBytes: 64 * 1024,
+    timeout: timeout,
+    environment: environment,
+    includeParentEnvironment: false,
+  );
 };
 
 /// Synchronously reads the desktop's palette, rounding, `is_dark`, and fonts.

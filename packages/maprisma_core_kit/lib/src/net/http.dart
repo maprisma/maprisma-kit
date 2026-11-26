@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
@@ -52,7 +53,8 @@ abstract interface class Fetcher {
 }
 
 /// `dart:io` HTTPS client: HTTPS-only (including across redirects), redirect limit,
-/// response byte cap, deadline per request, and configurable `userAgent`.
+/// response byte cap, deadline per request (aborting the socket on timeout),
+/// credential header stripping on cross-origin redirects, and configurable `userAgent`.
 final class IoFetcher implements Fetcher {
   IoFetcher({
     this.timeout = const Duration(seconds: 30),
@@ -60,15 +62,25 @@ final class IoFetcher implements Fetcher {
     String userAgent = 'maprisma',
     this.maxRedirects = 3,
     NetMessageFormatter? formatMessage,
+    HttpClient? client,
   }) : _format = formatMessage ?? _defaultFormatMessage,
-       _client = HttpClient()
-         ..connectionTimeout = connectionTimeout
-         ..userAgent = userAgent;
+       _client =
+           client ??
+           (HttpClient()
+             ..connectionTimeout = connectionTimeout
+             ..userAgent = userAgent);
 
   final Duration timeout;
   final int maxRedirects;
   final NetMessageFormatter _format;
   final HttpClient _client;
+
+  static bool _isSensitiveHeader(String name) {
+    final lower = name.toLowerCase();
+    return lower == HttpHeaders.authorizationHeader ||
+        lower == 'proxy-authorization' ||
+        lower == HttpHeaders.cookieHeader;
+  }
 
   @override
   Future<Reply> get(
@@ -82,12 +94,31 @@ final class IoFetcher implements Fetcher {
       throw FetchError(_format('Only https is fetched: {0}', [initialUri.host]));
     }
 
+    HttpClientRequest? activeRequest;
+    StreamSubscription<List<int>>? activeSub;
+    var aborted = false;
+
+    void abortActive() {
+      aborted = true;
+      final sub = activeSub;
+      activeSub = null;
+      sub?.cancel().ignore();
+      try {
+        activeRequest?.abort();
+      } on Object {
+        // already finished or closed
+      }
+      activeRequest = null;
+    }
+
     Future<Reply> run() async {
       var currentUri = initialUri;
-      var activeHeaders = Map<String, String>.from(headers);
+      final activeHeaders = Map<String, String>.from(headers);
 
       for (var redirects = 0; redirects <= maxRedirects; redirects++) {
+        if (aborted) throw TimeoutException('Request aborted');
         final request = await _client.getUrl(currentUri);
+        activeRequest = request;
         request.followRedirects = false;
         activeHeaders.forEach(request.headers.set);
         if (etag != null && redirects == 0) {
@@ -99,7 +130,10 @@ final class IoFetcher implements Fetcher {
           final location = response.headers.value(HttpHeaders.locationHeader);
           await response.drain<void>();
           if (location == null || location.isEmpty) {
-            throw FetchError(_format('{0}: redirect without Location header.', [currentUri.host]), status: response.statusCode);
+            throw FetchError(
+              _format('{0}: redirect without Location header.', [currentUri.host]),
+              status: response.statusCode,
+            );
           }
           if (redirects == maxRedirects) {
             throw FetchError(_format('Too many redirects from {0}.', [currentUri.host]), status: response.statusCode);
@@ -109,29 +143,43 @@ final class IoFetcher implements Fetcher {
             throw FetchError(_format('Only https is fetched: {0}', [nextUri.host]));
           }
           if (nextUri.host.toLowerCase() != currentUri.host.toLowerCase() || nextUri.port != currentUri.port) {
-            activeHeaders.removeWhere(
-              (k, _) {
-                final lower = k.toLowerCase();
-                return lower == HttpHeaders.authorizationHeader || lower == HttpHeaders.cookieHeader;
-              },
-            );
+            activeHeaders.removeWhere((k, _) => _isSensitiveHeader(k));
           }
           currentUri = nextUri;
           continue;
         }
 
-        final chunks = <int>[];
-        await for (final chunk in response) {
-          chunks.addAll(chunk);
-          if (chunks.length > maxBytes) {
-            throw FetchError(_format('The answer of {0} is too large.', [currentUri.host]));
-          }
-        }
+        final builder = BytesBuilder(copy: false);
+        final done = Completer<void>();
+        activeSub = response.listen(
+          (chunk) {
+            if (builder.length + chunk.length > maxBytes) {
+              abortActive();
+              if (!done.isCompleted) {
+                done.completeError(FetchError(_format('The answer of {0} is too large.', [currentUri.host])));
+              }
+              return;
+            }
+            builder.add(chunk);
+          },
+          onDone: () {
+            activeSub = null;
+            if (!done.isCompleted) done.complete();
+          },
+          onError: (Object error, StackTrace stack) {
+            activeSub = null;
+            if (!done.isCompleted) done.completeError(error, stack);
+          },
+          cancelOnError: true,
+        );
+        await done.future;
+        activeRequest = null;
+
         final link = response.headers.value('link') ?? '';
         final next = RegExp(r'<([^>]+)>;\s*rel="next"').firstMatch(link)?[1];
         return Reply(
           response.statusCode,
-          utf8.decode(chunks, allowMalformed: true),
+          utf8.decode(builder.takeBytes(), allowMalformed: true),
           etag: response.headers.value(HttpHeaders.etagHeader),
           next: next,
           contentType: response.headers.contentType?.mimeType ?? '',
@@ -142,10 +190,17 @@ final class IoFetcher implements Fetcher {
     }
 
     try {
-      return await run().timeout(timeout);
+      return await run().timeout(
+        timeout,
+        onTimeout: () {
+          abortActive();
+          throw TimeoutException('Request timed out');
+        },
+      );
     } on FetchError {
       rethrow;
     } on TimeoutException {
+      abortActive();
       throw FetchError(_format('{0} did not answer in time.', [initialUri.host]));
     } on SocketException catch (e) {
       throw FetchError(_format('{0} cannot be reached: {1}', [initialUri.host, e.osError?.message ?? e.message]));
@@ -160,6 +215,9 @@ final class IoFetcher implements Fetcher {
 }
 
 /// Concurrency limiter: runs at most [limit] async jobs at once.
+///
+/// Active slots are transferred directly to the next queued waiter in `finally`
+/// so a newcomer can never sneak in and exceed [limit] while a waiter is waking up.
 final class Gate {
   Gate(this.limit) {
     if (limit <= 0) throw ArgumentError.value(limit, 'limit', 'must be positive');
@@ -170,17 +228,21 @@ final class Gate {
   final _waiting = <Completer<void>>[];
 
   Future<T> run<T>(Future<T> Function() job) async {
-    if (_running >= limit) {
+    if (_running < limit) {
+      _running++;
+    } else {
       final turn = Completer<void>();
       _waiting.add(turn);
       await turn.future;
     }
-    _running++;
     try {
       return await job();
     } finally {
-      _running--;
-      if (_waiting.isNotEmpty) _waiting.removeAt(0).complete();
+      if (_waiting.isNotEmpty) {
+        _waiting.removeAt(0).complete();
+      } else {
+        _running--;
+      }
     }
   }
 }
@@ -230,23 +292,22 @@ final class Net {
     Map<String, String> headers = const {},
     int maxBytes = 8 << 20,
     bool keep = true,
-  }) =>
-      _gate.run(() async {
-        final kept = keep ? cache?.read(url) : null;
-        final reply = await fetcher.get(url, headers: headers, maxBytes: maxBytes, etag: kept?.etag);
-        if (reply.status == 304 && kept != null) {
-          return Reply(
-            304,
-            kept.body,
-            etag: kept.etag,
-            next: reply.next ?? kept.next,
-            contentType: reply.contentType,
-            cached: true,
-          );
-        }
-        if (keep && reply.status == 200 && reply.etag != null) {
-          cache?.write(url, reply.etag!, reply.body, reply.next);
-        }
-        return reply;
-      });
+  }) => _gate.run(() async {
+    final kept = keep ? cache?.read(url) : null;
+    final reply = await fetcher.get(url, headers: headers, maxBytes: maxBytes, etag: kept?.etag);
+    if (reply.status == 304 && kept != null) {
+      return Reply(
+        304,
+        kept.body,
+        etag: kept.etag,
+        next: reply.next ?? kept.next,
+        contentType: reply.contentType,
+        cached: true,
+      );
+    }
+    if (keep && reply.status == 200 && reply.etag != null) {
+      cache?.write(url, reply.etag!, reply.body, reply.next);
+    }
+    return reply;
+  });
 }

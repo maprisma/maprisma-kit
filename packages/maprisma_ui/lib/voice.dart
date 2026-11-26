@@ -10,6 +10,7 @@ export 'package:maprisma_core_kit/ai.dart'
         VoiceInput,
         VoiceLevel,
         VoiceLineSplitter,
+        VoiceMessageFormatter,
         VoicePartial,
         VoiceSession,
         VoiceStarted,

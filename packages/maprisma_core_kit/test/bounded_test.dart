@@ -36,4 +36,24 @@ void main() {
     final (bigCode, _) = await runBounded(['/bin/sh', '-c', 'head -c 200 /dev/zero'], maxBytes: 32);
     expect(bigCode, isNull);
   });
+
+  test('environment overlays parent environment by default and isolates when includeParentEnvironment is false', () async {
+    // With default includeParentEnvironment: true, passing one override keeps PATH intact.
+    final inherited = await readBoundedText(
+      ['/bin/sh', '-c', 'printf "%s|%s" "\$MAPRISMA_TEST_VAR" "\$PATH"'],
+      environment: {'MAPRISMA_TEST_VAR': 'ok'},
+    );
+    expect(inherited, isNotNull);
+    final parts = inherited!.split('|');
+    expect(parts[0], 'ok');
+    expect(parts[1], isNotEmpty);
+
+    // With includeParentEnvironment: false, parent vars are omitted.
+    final isolated = await readBoundedText(
+      ['/bin/sh', '-c', 'printf "%s|%s" "\$MAPRISMA_TEST_VAR" "\$HOME"'],
+      environment: {'MAPRISMA_TEST_VAR': 'only'},
+      includeParentEnvironment: false,
+    );
+    expect(isolated, 'only|');
+  });
 }

@@ -16,8 +16,8 @@ class WindowStyleWatcher extends ValueNotifier<double> {
 
   /// Refreshes every live watcher immediately (call after changing `windows.json` in-app).
   static void refreshAll() {
-    for (final w in _all) {
-      w.refresh();
+    for (final w in List.of(_all)) {
+      if (_all.contains(w)) w.refresh();
     }
   }
 

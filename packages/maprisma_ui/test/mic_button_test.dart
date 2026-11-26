@@ -103,5 +103,30 @@ void main() {
       await tester.pump(const Duration(seconds: 6));
       expect(partials.last, '');
     });
+
+    testWidgets('rapid cancel and immediate restart drops stale session cleanly', (tester) async {
+      final oldDelay = VoiceInput.startDelay;
+      VoiceInput.startDelay = const Duration(milliseconds: 120);
+      addTearDown(() => VoiceInput.startDelay = oldDelay);
+
+      await pump(tester);
+      // Start #1, immediately cancel via Esc while starting, then immediately start #2.
+      await tester.tap(find.byKey(const ValueKey('voice-mic')));
+      await tester.pump();
+      expect(find.byTooltip('Stop and insert'), findsOneWidget);
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pump();
+      expect(find.byTooltip('Dictate'), findsOneWidget);
+
+      await tester.tap(find.byKey(const ValueKey('voice-mic')));
+      await settle(tester, 800);
+      expect(find.byTooltip('Stop and insert'), findsOneWidget);
+
+      // Finish session #2 and verify its text is inserted cleanly (stale session #1 did not clobber it).
+      await tester.tap(find.byKey(const ValueKey('voice-mic')));
+      await settle(tester, 800);
+      expect(controller.text, 'Find hello world');
+      expect(find.byTooltip('Dictate'), findsOneWidget);
+    });
   });
 }

@@ -92,12 +92,32 @@ class _MicButtonState extends State<MicButton> with SingleTickerProviderStateMix
   String _error = '';
   int _startGen = 0;
   bool _startPending = false;
+  bool _keyRegistered = false;
   Timer? _clear;
   late final Ticker _ticker = createTicker(_tick);
   final _ring = _RingState();
   Duration _last = Duration.zero;
 
   bool get _running => _phase == MicPhase.starting || _phase == MicPhase.listening || _phase == MicPhase.transcribing;
+
+  void _addKeyHandler() {
+    if (_keyRegistered) return;
+    _keyRegistered = true;
+    HardwareKeyboard.instance.addHandler(_key);
+  }
+
+  void _removeKeyHandler() {
+    if (!_keyRegistered) return;
+    _keyRegistered = false;
+    HardwareKeyboard.instance.removeHandler(_key);
+  }
+
+  void _stopSession() {
+    _sub?.cancel();
+    _sub = null;
+    _session?.dispose();
+    _session = null;
+  }
 
   @override
   void initState() {
@@ -120,10 +140,9 @@ class _MicButtonState extends State<MicButton> with SingleTickerProviderStateMix
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     widget.focusNode?.removeListener(_focusChanged);
-    HardwareKeyboard.instance.removeHandler(_key);
+    _removeKeyHandler();
     _clear?.cancel();
-    _sub?.cancel();
-    _session?.dispose();
+    _stopSession();
     _ticker.dispose();
     super.dispose();
   }
@@ -160,11 +179,12 @@ class _MicButtonState extends State<MicButton> with SingleTickerProviderStateMix
 
   Future<void> _start() async {
     _clear?.cancel();
+    _stopSession();
     _error = '';
     final gen = ++_startGen;
     _startPending = true;
     _setPhase(MicPhase.starting);
-    HardwareKeyboard.instance.addHandler(_key);
+    _addKeyHandler();
     VoiceSession? session;
     Object? failure;
     try {
@@ -172,19 +192,19 @@ class _MicButtonState extends State<MicButton> with SingleTickerProviderStateMix
     } on Object catch (e) {
       failure = e;
     } finally {
-      _startPending = false;
+      if (gen == _startGen) _startPending = false;
     }
     if (!mounted || gen != _startGen) {
       session?.dispose();
       return;
     }
     if (session == null) {
-      _event(VoiceError('start', '$failure'));
-      _event(const VoiceClosed('error'));
+      _event(gen, VoiceError('start', '$failure'));
+      _event(gen, const VoiceClosed('error'));
       return;
     }
     _session = session;
-    _sub = session.events.listen(_event);
+    _sub = session.events.listen((e) => _event(gen, e));
   }
 
   void _cancel() {
@@ -194,13 +214,14 @@ class _MicButtonState extends State<MicButton> with SingleTickerProviderStateMix
       return;
     }
     _startGen++;
-    HardwareKeyboard.instance.removeHandler(_key);
+    _startPending = false;
+    _removeKeyHandler();
     _partial('');
     _setPhase(MicPhase.idle);
   }
 
-  void _event(VoiceEvent e) {
-    if (!mounted) return;
+  void _event(int gen, VoiceEvent e) {
+    if (!mounted || gen != _startGen) return;
     switch (e) {
       case VoiceStarted():
         break;
@@ -230,11 +251,8 @@ class _MicButtonState extends State<MicButton> with SingleTickerProviderStateMix
         _error = message;
         _setPhase(MicPhase.error);
       case VoiceClosed(:final reason):
-        HardwareKeyboard.instance.removeHandler(_key);
-        _sub?.cancel();
-        _sub = null;
-        _session?.dispose();
-        _session = null;
+        _removeKeyHandler();
+        _stopSession();
         if (_phase == MicPhase.error) {
           final text = widget.tr('Dictation is not available: {0}').replaceAll('{0}', _error);
           _partial(text);

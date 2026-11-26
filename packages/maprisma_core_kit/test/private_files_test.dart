@@ -63,7 +63,7 @@ void main() {
     );
   });
 
-  test('StagingFile writes, resumes, locks exclusively, and publishes atomically', () {
+  test('StagingFile writes, locks exclusively, publishes atomically, and cleans up exclusive temp on close', () {
     final stagingPath = p.join(tmp.path, 'part');
     final finalPath = p.join(tmp.path, 'done');
     final s = StagingFile(stagingPath, exclusive: true);
@@ -79,6 +79,14 @@ void main() {
     expect(File(finalPath).readAsStringSync(), 'abc');
     expect(mode(finalPath), 0x180);
     expect(File(stagingPath).existsSync(), isFalse);
+
+    // Closing an unpublished exclusive StagingFile automatically unlinks it.
+    final abandoned = p.join(tmp.path, 'abandoned.tmp');
+    final s2 = StagingFile(abandoned, exclusive: true);
+    s2.add(utf8.encode('partial'));
+    expect(File(abandoned).existsSync(), isTrue);
+    s2.close();
+    expect(File(abandoned).existsSync(), isFalse);
   });
 
   test('PrivateFolder enforces 0700 creation, rejects symlinks and group/world-writable dirs, supports replace', () {
@@ -121,11 +129,31 @@ void main() {
     expect(box.taken('zero.bin'), isFalse);
   });
 
-  test('withFileLock creates 0600 lock file and refuses symlink lock', () {
+  test('withFileLock rejects async callbacks, and withFileLockAsync / tryWithFileLock hold lock across await', () async {
     final lock = p.join(tmp.path, 'settings.lock');
     final result = withFileLock(lock, () => 42);
     expect(result, 42);
     expect(mode(lock), 0x180);
+
+    // Passing an async closure to synchronous withFileLock is rejected.
+    expect(() => withFileLock(lock, () async => 1), throwsArgumentError);
+
+    // withFileLockAsync holds the lock across await; nested tryWithFileLock sees it busy and returns null.
+    final asyncResult = await withFileLockAsync(lock, () async {
+      final nested = await tryWithFileLock(lock, () async => 'should-not-run');
+      expect(nested, isNull);
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      return 'held';
+    });
+    expect(asyncResult, 'held');
+
+    // Once released, tryWithFileLock acquires immediately and releases even on exception.
+    expect(await tryWithFileLock(lock, () async => 'acquired'), 'acquired');
+    await expectLater(
+      tryWithFileLock(lock, () async => throw StateError('boom')),
+      throwsStateError,
+    );
+    expect(await tryWithFileLock(lock, () async => 'after-error'), 'after-error');
 
     final target = File(p.join(tmp.path, 'other'))..writeAsStringSync('x');
     final symLock = p.join(tmp.path, 'sym.lock');
@@ -133,7 +161,7 @@ void main() {
     expect(() => withFileLock(symLock, () => 1), throwsA(isA<FileSystemException>()));
   });
 
-  test('executableByUser and whichCommand find executables on PATH', () {
+  test('executableByUser and whichCommand find executables on PATH and skip empty segments', () {
     final bin = Directory(p.join(tmp.path, 'bin'))..createSync();
     final exe = File(p.join(bin.path, 'mytool'))..writeAsStringSync('#!/bin/sh\n');
     chmodPath(exe.path, 0x1ed); // 0755
@@ -142,8 +170,27 @@ void main() {
 
     expect(executableByUser(exe.path), isTrue);
     expect(executableByUser(data.path), isFalse);
-    expect(whichCommand('mytool', {'PATH': bin.path}), exe.path);
+    expect(whichCommand('mytool', {'PATH': '::${bin.path}:'}), exe.path);
     expect(whichCommand('plain', {'PATH': bin.path}), isNull);
     expect(whichCommand('missing', {'PATH': bin.path}), isNull);
+
+    // Empty PATH segments must never search the current working directory.
+    final cwdExe = File(p.join(Directory.current.path, '.kit_which_probe_$pid'))
+      ..writeAsStringSync('#!/bin/sh\n');
+    chmodPath(cwdExe.path, 0x1ed);
+    addTearDown(() {
+      if (cwdExe.existsSync()) cwdExe.deleteSync();
+    });
+    expect(whichCommand(p.basename(cwdExe.path), {'PATH': ':${bin.path}:'}), isNull);
+    expect(whichCommand(p.basename(cwdExe.path), {'PATH': ''}), isNull);
+  });
+
+  test('custom message formatter localizes private_files errors', () {
+    final openDir = Directory(p.join(tmp.path, 'open755'))..createSync();
+    chmodPath(openDir.path, 0x1ed);
+    expect(
+      () => requirePrivateFolder(openDir.path, formatMessage: (tpl, _) => 'DE:$tpl'),
+      throwsA(isA<FileSystemException>().having((e) => e.message, 'message', startsWith('DE:'))),
+    );
   });
 }

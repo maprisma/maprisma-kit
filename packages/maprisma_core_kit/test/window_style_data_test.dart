@@ -32,10 +32,12 @@ void main() {
     expect(chosenWindowStyle(env), 'solid');
   });
 
-  test('chosen style and alpha; writing preserves other keys', () async {
+  test('chosen style and alpha; writing preserves other keys and private permissions', () async {
     await writeWindowsSetting('theme_blur', true, env);
     await writeWindowsSetting('style', 'transparent', env);
     expect(readWindowsFile(env), {'theme_blur': true, 'style': 'transparent'});
+    expect(FileStat.statSync(File(windowsFilePath(env)).parent.path).mode & 0x1ff, 0x1c0);
+    expect(FileStat.statSync(windowsFilePath(env)).mode & 0x1ff, 0x180);
     expect(windowAlpha(resolvedWindowStyle(env)), transparentAlpha);
     await writeWindowsSetting('style', 'glassy', env);
     expect(windowAlpha(resolvedWindowStyle(env)), glassyAlpha);

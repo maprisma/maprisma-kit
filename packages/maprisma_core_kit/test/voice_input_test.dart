@@ -99,4 +99,17 @@ void main() {
       expect(FakeVoice.running(pid!), isFalse);
     });
   });
+
+  test('VoiceInput.formatMessage localizes user-facing error messages', () {
+    VoiceInput.environment = {'HOME': '/nonexistent', 'PATH': '/nonexistent'};
+    VoiceInput.formatMessage = (tpl, _) => 'LOC:$tpl';
+    addTearDown(() {
+      VoiceInput.environment = null;
+      VoiceInput.formatMessage = null;
+    });
+    expect(
+      () => VoiceInput.start(appId: 'com.maprisma.Test'),
+      throwsA(isA<StateError>().having((e) => e.message, 'message', 'LOC:maprisma-voice is not installed')),
+    );
+  });
 }
