@@ -1,0 +1,16 @@
+# Example dependencies block for a Maprisma Flutter app pubspec.yaml.
+# Pin the full 40-char commit SHA (run `tools/bump-kit.py <tag> <repo>` to update automatically)
+# so Dart pub unifies maprisma_ui's transitive path dependency on maprisma_core_kit cleanly.
+dependencies:
+  flutter:
+    sdk: flutter
+  maprisma_core_kit:
+    git:
+      url: https://github.com/maprisma/maprisma-kit.git
+      ref: 0000000000000000000000000000000000000000 # v0.1.0
+      path: packages/maprisma_core_kit
+  maprisma_ui:
+    git:
+      url: https://github.com/maprisma/maprisma-kit.git
+      ref: 0000000000000000000000000000000000000000 # v0.1.0
+      path: packages/maprisma_ui

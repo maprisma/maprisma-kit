@@ -1,0 +1,6 @@
+# Copy to pubspec_overrides.yaml (gitignored) for local maprisma-kit development.
+dependency_overrides:
+  maprisma_core_kit:
+    path: /mnt/Data/Projects/maprisma-kit/packages/maprisma_core_kit
+  maprisma_ui:
+    path: /mnt/Data/Projects/maprisma-kit/packages/maprisma_ui
