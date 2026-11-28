@@ -1,3 +1,5 @@
+import 'dart:ui' as ui;
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -35,6 +37,38 @@ void main() {
     expect(oklchOf(light.primary).$1, closeTo(0.50, 0.01));
     expect(oklchOf(dark.primary).$3, closeTo(h, 2));
     expect(oklchOf(dark.secondary).$3, closeTo((h + 28) % 360, 3));
+  });
+
+  test('levelFromRms maps linear RMS to perceptual dBFS scale', () {
+    expect(levelFromRms(0), 0);
+    expect(levelFromRms(-1), 0);
+    expect(levelFromRms(double.nan), 0);
+    expect(levelFromRms(0.0025), 0); // room noise (~ -52 dBFS)
+    expect(levelFromRms(0.015), inInclusiveRange(0.35, 0.45)); // desk speech (~ -36.5 dBFS)
+    expect(levelFromRms(0.05), inInclusiveRange(0.65, 0.75)); // clear speech (~ -26 dBFS)
+    expect(levelFromRms(1.0), 1.0);
+  });
+
+  test('AuraRingPainter paints live breathing pulse and respects reduceMotion', () {
+    final palette = AuraPalette.fromAccent(const Color(0xFF3584E4), dark: true);
+    void paintRing(AuraRing ring) {
+      final recorder = ui.PictureRecorder();
+      final canvas = Canvas(recorder);
+      AuraRingPainter(ring: ring, palette: palette).paint(canvas, const Size.square(40));
+      recorder.endRecording().dispose();
+    }
+
+    const quiet = AuraRing(show: 1, level: 0, pulse: 0.5);
+    const active = AuraRing(show: 1, level: 0.8, pulse: 0.5);
+    const reduced = AuraRing(show: 1, level: 0.3);
+    expect(reduced.pulse, -1);
+    expect(quiet, isNot(equals(reduced)));
+    expect(AuraRingPainter(ring: quiet, palette: palette).shouldRepaint(AuraRingPainter(ring: reduced, palette: palette)), isTrue);
+
+    paintRing(quiet);
+    paintRing(active);
+    paintRing(reduced);
+    paintRing(const AuraRing(show: 1, ripple: 0.4, pulse: 0.2));
   });
 
   group('MicButton', () {
@@ -127,6 +161,45 @@ void main() {
       await settle(tester, 800);
       expect(controller.text, 'Find hello world');
       expect(find.byTooltip('Dictate'), findsOneWidget);
+    });
+
+    testWidgets('breathing pulse runs while listening and stops under disableAnimations', (tester) async {
+      AuraRingPainter ringPainter() {
+        final paint = tester.widget<CustomPaint>(
+          find.descendant(of: find.byType(MicButton), matching: find.byType(CustomPaint)).first,
+        );
+        return paint.foregroundPainter! as AuraRingPainter;
+      }
+
+      await pump(tester);
+      await tester.tap(find.byKey(const ValueKey('voice-mic')));
+      await settle(tester);
+      final liveRing = ringPainter().ring;
+      expect(liveRing.show, greaterThan(0.01));
+      expect(liveRing.ripple, lessThan(0));
+      expect(liveRing.pulse, greaterThanOrEqualTo(0));
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await settle(tester);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: MediaQuery(
+            data: const MediaQueryData(disableAnimations: true),
+            child: Scaffold(
+              body: MicButton(appId: 'com.maprisma.Test', controller: controller),
+            ),
+          ),
+        ),
+      );
+      await settle(tester);
+      await tester.tap(find.byKey(const ValueKey('voice-mic')));
+      await settle(tester);
+      final reducedRing = ringPainter().ring;
+      expect(reducedRing.show, greaterThan(0.01));
+      expect(reducedRing.pulse, -1);
+      expect(reducedRing.spin, 0);
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await settle(tester);
     });
   });
 }

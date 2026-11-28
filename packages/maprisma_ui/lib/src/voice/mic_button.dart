@@ -233,7 +233,7 @@ class _MicButtonState extends State<MicButton> with SingleTickerProviderStateMix
           _setPhase(MicPhase.transcribing);
         }
       case VoiceLevel(:final rms):
-        _ring.target = rms;
+        _ring.target = levelFromRms(rms);
       case VoicePartial(:final text):
         _partial(text.trim().isEmpty ? widget.tr('Listening…') : text);
       case VoiceFinal(:final text, :final typed):
@@ -336,16 +336,25 @@ class _MicButtonState extends State<MicButton> with SingleTickerProviderStateMix
   }
 }
 
+/// Converts linear microphone RMS (0…1) to a perceptual 0…1 ring level (−50 dBFS → 0, −16 dBFS → 1).
+double levelFromRms(double rms) {
+  if (!rms.isFinite || rms <= 0) return 0;
+  final db = 20 * math.log(rms) / math.ln10;
+  return ((db + 50) / 34).clamp(0.0, 1.0);
+}
+
 final class _RingState {
   double target = 0, level = 0;
   double show = 0;
   double spin = 0;
   double ripple = 0;
+  double pulse = 0;
   double flash = 0;
   double fail = 0;
   MicPhase _phase = MicPhase.idle;
 
   void phase(MicPhase p) {
+    if (p == MicPhase.starting) pulse = 0;
     if (p == MicPhase.done) flash = 1;
     if (p == MicPhase.error) fail = 1;
     if (p != MicPhase.listening) target = 0;
@@ -358,6 +367,7 @@ final class _RingState {
     final want = running ? 1.0 : 0.0;
     show += (want - show) * (1 - math.exp(-dt / (running ? 0.05 : 0.12)));
     spin = (spin + dt / 1.4) % 1.0;
+    pulse = (pulse + dt / 1.8) % 1.0;
     if (_phase == MicPhase.transcribing) ripple = (ripple + dt / 0.6) % 1.0;
     flash = math.max(0, flash - dt / 0.28);
     fail = math.max(0, fail - dt / 0.6);
@@ -369,6 +379,7 @@ final class _RingState {
     show: show,
     spin: reduceMotion ? 0 : spin,
     ripple: _phase == MicPhase.transcribing && !reduceMotion ? ripple : -1,
+    pulse: reduceMotion ? -1 : pulse,
     flash: flash,
     fail: fail,
   );
@@ -377,8 +388,16 @@ final class _RingState {
 /// Snapshot of one frame of the Perimeter Aura Ring.
 @immutable
 final class AuraRing {
-  const AuraRing({this.level = 0, this.show = 0, this.spin = 0, this.ripple = -1, this.flash = 0, this.fail = 0});
-  final double level, show, spin, ripple, flash, fail;
+  const AuraRing({
+    this.level = 0,
+    this.show = 0,
+    this.spin = 0,
+    this.ripple = -1,
+    this.pulse = -1,
+    this.flash = 0,
+    this.fail = 0,
+  });
+  final double level, show, spin, ripple, pulse, flash, fail;
 
   @override
   bool operator ==(Object other) =>
@@ -387,11 +406,12 @@ final class AuraRing {
       other.show == show &&
       other.spin == spin &&
       other.ripple == ripple &&
+      other.pulse == pulse &&
       other.flash == flash &&
       other.fail == fail;
 
   @override
-  int get hashCode => Object.hash(level, show, spin, ripple, flash, fail);
+  int get hashCode => Object.hash(level, show, spin, ripple, pulse, flash, fail);
 }
 
 /// OKLCH-derived ring palette built from the active theme's accent color.
@@ -490,7 +510,8 @@ class AuraRingPainter extends CustomPainter {
     final shake = ring.fail > 0 ? math.sin((1 - ring.fail) * math.pi * 2 * 2 * (0.6 / 0.32)) * 4 * ring.fail : 0.0;
     final center = size.center(Offset(shake, 0));
     final outer = size.shortestSide / 2;
-    final width = 1.5 + 2.5 * ring.level;
+    final shaped = math.pow(ring.level.clamp(0.0, 1.0), 0.75).toDouble();
+    final width = 1.5 + 2.5 * shaped;
     final radius = outer - band / 2;
     final rect = Rect.fromCircle(center: center, radius: radius);
 
@@ -498,7 +519,7 @@ class AuraRingPainter extends CustomPainter {
       ..style = PaintingStyle.stroke
       ..strokeWidth = band
       ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 2.5)
-      ..color = palette.primary.withValues(alpha: (0.15 + 0.5 * ring.level) * ring.show);
+      ..color = palette.primary.withValues(alpha: (0.15 + 0.55 * shaped) * ring.show);
     canvas.drawCircle(center, radius, glow);
 
     final turn = ring.spin * 2 * math.pi;
@@ -513,6 +534,22 @@ class AuraRingPainter extends CustomPainter {
       canvas.saveLayer(rect.inflate(band), Paint()..color = Colors.white.withValues(alpha: ring.show.clamp(0.0, 1.0)));
       canvas.drawCircle(center, radius, stroke);
       canvas.restore();
+    }
+
+    if (ring.show > 0.01 && ring.ripple < 0 && ring.pulse >= 0) {
+      final breath = 0.5 - 0.5 * math.cos(ring.pulse * 2 * math.pi);
+      final pulseRadius = radius + 1.2 + 1.8 * breath + 3.5 * shaped;
+      final pulseAlpha = ((0.12 + 0.16 * breath + 0.30 * shaped) * ring.show).clamp(0.0, 1.0);
+      final pulseColor = Color.lerp(palette.primary, palette.peak, shaped)!;
+      canvas.drawCircle(
+        center,
+        pulseRadius,
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.25 + 1.0 * shaped
+          ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 1.0)
+          ..color = pulseColor.withValues(alpha: pulseAlpha),
+      );
     }
 
     if (ring.ripple >= 0) {

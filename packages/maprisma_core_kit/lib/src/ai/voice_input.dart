@@ -18,6 +18,10 @@ final class VoiceStatus {
     this.message = '',
     this.engine = '',
     this.typedByEngine = false,
+    this.noiseFilter = 'standard',
+    this.vadSensitivity = 'normal',
+    this.hallucinationFilter = true,
+    this.mediaDuringDictation = 'keep',
   });
 
   /// Program absent or did not answer: mic buttons stay hidden.
@@ -35,6 +39,12 @@ final class VoiceStatus {
   /// Whether an external engine types the text directly instead of returning it via stdout.
   final bool typedByEngine;
 
+  /// Active audio / dictation settings reported by `maprisma-voice status --json`.
+  final String noiseFilter;
+  final String vadSensitivity;
+  final bool hallucinationFilter;
+  final String mediaDuringDictation;
+
   /// Mic buttons show only when the service is installed, enabled, and ready.
   bool get usable => installed && enabled && ready;
 
@@ -43,6 +53,7 @@ final class VoiceStatus {
     try {
       final m = jsonDecode(json.trim());
       if (m is! Map) return missing;
+      String strOr(Object? v, String fallback) => v is String && v.isNotEmpty ? v : fallback;
       return VoiceStatus(
         installed: true,
         enabled: m['enabled'] == true,
@@ -51,6 +62,10 @@ final class VoiceStatus {
         message: m['message'] is String ? m['message'] as String : '',
         engine: m['engine'] is String ? m['engine'] as String : '',
         typedByEngine: m['typed_by_engine'] == true,
+        noiseFilter: strOr(m['noise_filter'], 'standard'),
+        vadSensitivity: strOr(m['vad_sensitivity'], 'normal'),
+        hallucinationFilter: m['hallucination_filter'] is bool ? m['hallucination_filter'] as bool : true,
+        mediaDuringDictation: strOr(m['media_during_dictation'], 'keep'),
       );
     } on FormatException {
       return missing;

@@ -29,8 +29,42 @@ void main() {
     test('VoiceStatus.parse handles ready, disabled, and invalid payloads', () {
       final s = VoiceStatus.parse('{"enabled":true,"ready":false,"why_not":"no_model","message":"No model"}');
       expect((s.installed, s.enabled, s.ready, s.usable, s.whyNot), (true, true, false, false, 'no_model'));
+      expect(
+        (s.noiseFilter, s.vadSensitivity, s.hallucinationFilter, s.mediaDuringDictation),
+        ('standard', 'normal', true, 'keep'),
+      );
       expect(VoiceStatus.parse('{"enabled":true,"ready":true}').usable, isTrue);
       expect(VoiceStatus.parse('nope').installed, isFalse);
+      expect(
+        (
+          VoiceStatus.missing.noiseFilter,
+          VoiceStatus.missing.vadSensitivity,
+          VoiceStatus.missing.hallucinationFilter,
+          VoiceStatus.missing.mediaDuringDictation,
+        ),
+        ('standard', 'normal', true, 'keep'),
+      );
+    });
+
+    test('VoiceStatus.parse reads audio/dictation preference fields and falls back cleanly', () {
+      final explicit = VoiceStatus.parse(
+        '{"enabled":true,"ready":true,"noise_filter":"strong","vad_sensitivity":"sensitive",'
+        '"hallucination_filter":false,"media_during_dictation":"pause"}',
+      );
+      expect(explicit.usable, isTrue);
+      expect(explicit.noiseFilter, 'strong');
+      expect(explicit.vadSensitivity, 'sensitive');
+      expect(explicit.hallucinationFilter, isFalse);
+      expect(explicit.mediaDuringDictation, 'pause');
+
+      final invalidTypes = VoiceStatus.parse(
+        '{"enabled":true,"ready":true,"noise_filter":42,"vad_sensitivity":"",'
+        '"hallucination_filter":"no","media_during_dictation":null}',
+      );
+      expect(invalidTypes.noiseFilter, 'standard');
+      expect(invalidTypes.vadSensitivity, 'normal');
+      expect(invalidTypes.hallucinationFilter, isTrue);
+      expect(invalidTypes.mediaDuringDictation, 'keep');
     });
   });
 
