@@ -89,6 +89,46 @@ void main() {
     expect(File(abandoned).existsSync(), isFalse);
   });
 
+  test('PrivateFolder.writeNew returns the identity; identity, unlink and removeIfSame stay in the pinned folder', () {
+    final root = Directory.systemTemp.createTempSync('pf-unlink');
+    addTearDown(() => root.deleteSync(recursive: true));
+    final box = PrivateFolder.open(p.join(root.path, 'box'));
+    addTearDown(box.close);
+    final written = box.writeNew('a.pdf', [1, 2, 3]);
+    expect(written, isNotNull);
+    expect(written!.size, 3);
+    expect(written.mode & 0x1ff, 0x180);
+    final now = box.identity('a.pdf')!;
+    expect((now.inode, now.device), (written.inode, written.device));
+    expect(box.identity('missing'), isNull);
+
+    // removeIfSame removes only the very file that was written
+    final other = box.writeNew('b.pdf', [4]);
+    File(p.join(box.path, 'b.pdf')).deleteSync();
+    box.writeNew('b.pdf', [5, 6]); // a different file under the same name
+    expect(box.removeIfSame('b.pdf', other), isFalse);
+    expect(File(p.join(box.path, 'b.pdf')).existsSync(), isTrue);
+    expect(box.removeIfSame('a.pdf', written), isTrue);
+    expect(File(p.join(box.path, 'a.pdf')).existsSync(), isFalse);
+    expect(box.removeIfSame('a.pdf', written), isFalse); // already gone
+    expect(box.removeIfSame('b.pdf', null), isFalse);
+
+    // unlink removes a symlink itself, never its target, and never leaves the folder
+    final target = File(p.join(root.path, 'target.txt'))..writeAsStringSync('keep');
+    Link(p.join(box.path, 'link')).createSync(target.path);
+    box.unlink('link');
+    expect(Link(p.join(box.path, 'link')).existsSync(), isFalse);
+    expect(target.readAsStringSync(), 'keep');
+    expect(() => box.unlink('../target.txt'), throwsArgumentError);
+    expect(() => box.unlink('missing'), throwsA(isA<FileSystemException>()));
+    Directory(p.join(box.path, 'sub')).createSync();
+    expect(() => box.unlink('sub'), throwsA(isA<FileSystemException>()));
+    // a regular file only: removeIfSame never removes a directory or a link
+    final sub = box.identity('sub');
+    expect(box.removeIfSame('sub', sub), isFalse);
+    expect(Directory(p.join(box.path, 'sub')).existsSync(), isTrue);
+  });
+
   test('PrivateFolder enforces 0700 creation, rejects symlinks and group/world-writable dirs, supports replace', () {
     final dirPath = p.join(tmp.path, 'box');
     final box = PrivateFolder.open(dirPath);

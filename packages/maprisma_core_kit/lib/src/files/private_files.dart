@@ -148,10 +148,13 @@ OSError _lastError() {
 /// Effective UID of the current process (`getuid(2)`).
 int get fileOwnerUid => _Libc.instance.getuid();
 
+/// What [fileIdentity] reports about a file: owner, link count, mode, inode, device, size.
+typedef FileIdentity = ({int uid, int links, int mode, int inode, int device, int size});
+
 /// Owner, link count, mode, inode, device and size from Linux `statx(2)`.
 ///
 /// `statx` has a stable ABI layout on every supported Linux architecture.
-({int uid, int links, int mode, int inode, int device, int size})? fileIdentity(
+FileIdentity? fileIdentity(
   String path, {
   int fd = -100,
   bool noFollow = true,
@@ -680,7 +683,10 @@ final class PrivateFolder {
 
   /// Creates a new `0600` file in the folder (`O_NOFOLLOW|O_EXCL`), writes [bytes]
   /// completely, and `fsync`s it — or unlinks it on any failure.
-  void writeNew(String name, List<int> bytes) {
+  ///
+  /// Returns the new file's identity (taken from its open descriptor, so it is the file
+  /// just written), for [removeIfSame]; `null` only if `statx` is unavailable.
+  FileIdentity? writeNew(String name, List<int> bytes) {
     _plain(name);
     final libc = _Libc.instance;
     final where = '$path/$name';
@@ -708,7 +714,9 @@ final class PrivateFolder {
           offset += n;
         }
         if (libc.fsync(out) != 0) throw FileSystemException('fsync', where, _lastError());
+        final written = fileIdentity('', fd: out);
         ok = true;
+        return written;
       } finally {
         libc.free(buffer.cast());
         libc.close(out);
@@ -716,6 +724,45 @@ final class PrivateFolder {
       }
     } finally {
       libc.free(cName.cast());
+    }
+  }
+
+  /// The identity of the entry [name] in the folder, not followed (`null` when there is none).
+  FileIdentity? identity(String name) {
+    _plain(name);
+    return fileIdentity(name, fd: _fd);
+  }
+
+  /// Removes the entry [name] from the folder (`unlinkat` on the pinned descriptor: never in
+  /// another directory, and a symlink is removed itself, never its target). A directory is
+  /// not removed. Throws a [FileSystemException] when it fails (also when [name] is missing).
+  void unlink(String name) {
+    _plain(name);
+    final libc = _Libc.instance;
+    final cName = _text(name);
+    try {
+      if (libc.unlinkAt(_fd, cName, 0) != 0) {
+        throw FileSystemException('unlink', '$path/$name', _lastError());
+      }
+    } finally {
+      libc.free(cName.cast());
+    }
+  }
+
+  /// Removes [name] only while it is still the regular file [written] (same device and
+  /// inode, e.g. from [writeNew]): a file someone put there meanwhile is left alone.
+  /// Returns whether it was removed.
+  bool removeIfSame(String name, FileIdentity? written) {
+    if (written == null) return false;
+    final now = identity(name);
+    if (now == null || now.mode & 0xf000 != 0x8000 || now.device != written.device || now.inode != written.inode) {
+      return false;
+    }
+    try {
+      unlink(name);
+      return true;
+    } on FileSystemException {
+      return false; // gone meanwhile
     }
   }
 
