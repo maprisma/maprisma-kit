@@ -68,4 +68,84 @@ void main() {
     expect(readSharedObject(file), isNull);
     expect(() => writeSharedHelper(file, 'codex'), throwsA(isA<FileSystemException>()));
   });
+
+  group('v0.3.1 review: the shared folder and file belong to this account', () {
+    String settings() => sharedAiSettingsFile(p.join(tmp.path, 'config'));
+    int mode(String path) => FileStat.statSync(path).mode & 0x1ff;
+
+    test('a hard-linked settings.json is not trusted, read or overwritten', () {
+      final file = settings();
+      File(file)
+        ..parent.createSync(recursive: true)
+        ..writeAsStringSync('{"helper":"claude"}');
+      final other = p.join(tmp.path, 'other-link');
+      final made = Process.runSync('ln', [file, other]);
+      expect(made.exitCode, 0);
+      expect(readSharedObject(file), isNull);
+      expect(readSharedHelper(file), sharedHelperAuto);
+      expect(() => writeSharedHelper(file, 'codex'), throwsA(isA<FileSystemException>()));
+      expect(File(other).readAsStringSync(), '{"helper":"claude"}');
+    });
+
+    test('a folder writable by group or others is refused; an own 0755 folder becomes 0700', () {
+      final file = settings();
+      final dir = File(file).parent..createSync(recursive: true);
+      Process.runSync('chmod', ['0777', dir.path]);
+      expect(() => writeSharedHelper(file, 'codex'), throwsA(isA<FileSystemException>()));
+      expect(File(file).existsSync(), isFalse);
+      Process.runSync('chmod', ['0755', dir.path]);
+      writeSharedHelper(file, 'codex');
+      expect(mode(dir.path), 0x1c0);
+      expect(mode(file), 0x180);
+      expect(readSharedHelper(file), 'codex');
+    });
+
+    test('a symlinked folder is refused', () {
+      final real = Directory(p.join(tmp.path, 'elsewhere'))..createSync();
+      final file = settings();
+      Directory(p.join(tmp.path, 'config')).createSync();
+      Link(File(file).parent.path).createSync(real.path);
+      expect(() => writeSharedHelper(file, 'codex'), throwsA(isA<FileSystemException>()));
+      expect(real.listSync(), isEmpty);
+    });
+
+    test('a write that would pass the 64 KiB read cap is refused and the file stays', () {
+      final file = settings();
+      final big = '${jsonEncode({'helper': 'auto', 'notes': 'n' * 65400})}\n';
+      File(file)
+        ..parent.createSync(recursive: true)
+        ..writeAsStringSync(big);
+      expect(utf8.encode(big).length, lessThanOrEqualTo(65536));
+      expect(() => writeSharedHelper(file, 'pi:${'p' * 128}/${'m' * 128}'), throwsA(isA<FileSystemException>()));
+      expect(File(file).readAsStringSync(), big);
+      expect(readSharedHelper(file), sharedHelperAuto);
+    });
+
+    test('deeply nested JSON is unreadable, so never rewritten', () {
+      final file = settings();
+      final deep = '${'[' * 5000}${']' * 5000}';
+      File(file)
+        ..parent.createSync(recursive: true)
+        ..writeAsStringSync('{"helper":"claude","x":$deep}');
+      expect(readSharedObject(file), isNull);
+      expect(readSharedHelper(file), sharedHelperAuto);
+      expect(() => writeSharedHelper(file, 'codex'), throwsA(isA<FileSystemException>()));
+      // 64 levels are fine
+      File(file).writeAsStringSync('{"helper":"claude","x":${'[' * 62}${']' * 62}}');
+      expect(readSharedHelper(file), 'claude');
+    });
+
+    test('a NUL in the path or an unsearchable folder reads as auto, not as a missing file', () {
+      expect(readSharedObject('${tmp.path}/a\x00b/settings.json'), isNull);
+      expect(readSharedHelper('${tmp.path}/a\x00b/settings.json'), sharedHelperAuto);
+      final file = settings();
+      final dir = File(file).parent..createSync(recursive: true);
+      File(file).writeAsStringSync('{"helper":"claude"}');
+      Process.runSync('chmod', ['0000', dir.path]);
+      addTearDown(() => Process.runSync('chmod', ['0700', dir.path]));
+      expect(readSharedObject(file), isNull);
+      // a missing folder is still a missing file
+      expect(readSharedObject(p.join(tmp.path, 'nothing', 'settings.json')), <String, dynamic>{});
+    });
+  });
 }

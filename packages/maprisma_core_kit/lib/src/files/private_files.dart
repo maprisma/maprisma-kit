@@ -675,6 +675,14 @@ final class PrivateFolder {
     }
   }
 
+  /// Sets the pinned folder's mode to `0700` (`fchmod` on its descriptor, never through a
+  /// path that could have been swapped). Throws a [FileSystemException] when it fails.
+  void restrictToOwner() {
+    if (_Libc.instance.fchmod(_fd, 0x1c0) != 0) {
+      throw FileSystemException('chmod', path, _lastError());
+    }
+  }
+
   /// Whether an entry of [name] already exists in the folder (including a dangling symlink).
   bool taken(String name) {
     _plain(name);
