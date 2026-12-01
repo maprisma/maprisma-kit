@@ -12,7 +12,11 @@ import 'dart:io';
 import '../files/private_files.dart';
 
 const sharedHelperAuto = 'auto';
-final _helperId = RegExp(r'^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,160}$');
+
+/// Longest helper id: `pi:` + a 128-character provider + `/` + a 128-character model (the
+/// longest id a Maprisma app's helper list offers, e.g. Chords' `ai_helper`).
+const maxSharedHelperIdLength = 260;
+final _helperId = RegExp('^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,${maxSharedHelperIdLength - 1}}\$');
 
 /// Whether [v] is a valid non-`"auto"` helper id for `maprisma-ai/settings.json`.
 bool validSharedHelperId(Object? v) => v is String && v != sharedHelperAuto && _helperId.hasMatch(v);

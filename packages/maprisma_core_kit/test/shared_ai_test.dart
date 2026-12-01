@@ -33,6 +33,27 @@ void main() {
     expect(resolveSharedHelper('auto', []), isNull);
   });
 
+  test('helper ids up to the longest an app offers (pi:<provider>/<model>, 260 characters)', () {
+    final longest = 'pi:${'p' * 128}/${'m' * 128}';
+    expect(longest.length, maxSharedHelperIdLength);
+    expect(validSharedHelperId(longest), isTrue);
+    expect(validSharedHelperId('lmstudio:${'q' * 128}'), isTrue);
+    expect(validSharedHelperId('x' * (maxSharedHelperIdLength + 1)), isFalse);
+    expect(validSharedHelperId('${longest}m'), isFalse);
+    // still no NUL, newline, space, leading separator or anything outside the set
+    for (final bad in ['claude\x00', 'claude\n', 'pi:a b', '-claude', '/claude', 'pi:a\u00e9', '']) {
+      expect(validSharedHelperId(bad), isFalse, reason: bad);
+    }
+
+    final file = sharedAiSettingsFile(p.join(tmp.path, 'config'));
+    writeSharedHelper(file, longest);
+    expect(readSharedHelper(file), longest);
+    expect(() => writeSharedHelper(file, 'x' * (maxSharedHelperIdLength + 1)), throwsArgumentError);
+    // a too-long id on disk reads as auto
+    File(file).writeAsStringSync('${jsonEncode({'helper': 'x' * (maxSharedHelperIdLength + 1)})}\n');
+    expect(readSharedHelper(file), sharedHelperAuto);
+  });
+
   test('refuses to overwrite corrupt or symlinked settings.json', () {
     final file = sharedAiSettingsFile(p.join(tmp.path, 'config'));
     File(file)
