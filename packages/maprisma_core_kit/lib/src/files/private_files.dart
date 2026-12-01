@@ -226,23 +226,34 @@ String? whichCommand(String program, [Map<String, String>? environment]) {
   return null;
 }
 
-int _openLockFd(String lockPath, {FileMessageFormatter? formatMessage}) {
+/// Opens or creates a lock file: never through a symlink, never waiting on a FIFO
+/// (`O_NONBLOCK`), and only a regular file of this account with one hard link is kept (then `0600`).
+int _openLockAt(int dirFd, String name, String where, {FileMessageFormatter? formatMessage}) {
   final libc = _Libc.instance;
-  final name = _text(lockPath);
+  final cName = _text(name);
   int fd;
+  OSError? error;
   try {
-    fd = libc.open(name, _oWronly | _oCreat | _oNofollow | _oCloexec, 0x180);
+    fd = libc.openAt(dirFd, cName, _oWronly | _oCreat | _oNofollow | _oCloexec | _oNonblock | _oNoctty, 0x180);
+    if (fd < 0) error = _lastError(); // before free can change errno
   } finally {
-    libc.free(name.cast());
+    libc.free(cName.cast());
   }
-  if (fd < 0) throw FileSystemException(_msg('Could not open the lock', const [], formatMessage), lockPath, _lastError());
+  if (fd < 0) throw FileSystemException(_msg('Could not open the lock', const [], formatMessage), where, error);
   final info = fileIdentity('', fd: fd);
-  if (info == null || info.mode & 0xf000 != 0x8000 || info.uid != fileOwnerUid || libc.fchmod(fd, 0x180) != 0) {
+  if (info == null ||
+      info.mode & 0xf000 != 0x8000 ||
+      info.uid != fileOwnerUid ||
+      info.links != 1 ||
+      libc.fchmod(fd, 0x180) != 0) {
     libc.close(fd);
-    throw FileSystemException(_msg('Unsafe lock', const [], formatMessage), lockPath);
+    throw FileSystemException(_msg('Unsafe lock', const [], formatMessage), where);
   }
   return fd;
 }
+
+int _openLockFd(String lockPath, {FileMessageFormatter? formatMessage}) =>
+    _openLockAt(-100, lockPath, lockPath, formatMessage: formatMessage);
 
 /// Synchronously runs [body] while holding an exclusive `flock(LOCK_EX)` on [lockPath].
 ///
@@ -657,10 +668,21 @@ void writeNewPrivate(String path, List<int> bytes) {
   }
 }
 
+/// [path] without trailing slashes (`/` stays `/`): with one, `lstat`/`open` resolve a final
+/// symlink even with `O_NOFOLLOW`.
+String _trimTrailingSlashes(String path) {
+  var end = path.length;
+  while (end > 1 && path.codeUnitAt(end - 1) == 0x2f) {
+    end--;
+  }
+  return end == path.length ? path : path.substring(0, end);
+}
+
 /// Creates a directory owned by this account with mode `0700` from creation; parent
 /// directories are created as usual. An existing directory is left untouched; a
 /// symlink or regular file at [path] is refused.
 void makePrivateFolder(String path) {
+  path = _trimTrailingSlashes(path);
   final there = FileSystemEntity.typeSync(path, followLinks: false);
   if (there == FileSystemEntityType.directory) return;
   if (there != FileSystemEntityType.notFound) {
@@ -699,6 +721,8 @@ final class PrivateFolder {
   PrivateFolder._(this.path, this._fd);
 
   factory PrivateFolder.open(String path, {FileMessageFormatter? formatMessage}) {
+    // a trailing '/' would make the kernel follow a final symlink despite O_NOFOLLOW
+    path = _trimTrailingSlashes(path);
     makePrivateFolder(path);
     final libc = _Libc.instance;
     final name = _text(path);
@@ -745,25 +769,14 @@ final class PrivateFolder {
   }
 
   /// Runs [body] while holding an exclusive `flock` on the lock file [name] in the pinned
-  /// folder (created `0600` with `openat`, never through a symlink; it must be a regular file
-  /// of this account). [body] must be synchronous.
+  /// folder (created `0600` with `openat`, never through a symlink, never waiting on a FIFO;
+  /// it must be a regular file of this account with one hard link). [body] must be synchronous.
   T withLock<T>(String name, T Function() body) {
     _plain(name);
     final libc = _Libc.instance;
     final where = '$path/$name';
-    final cName = _text(name);
-    int fd;
+    final fd = _openLockAt(_fd, name, where);
     try {
-      fd = libc.openAt(_fd, cName, _oWronly | _oCreat | _oNofollow | _oCloexec, 0x180);
-    } finally {
-      libc.free(cName.cast());
-    }
-    if (fd < 0) throw FileSystemException('Could not open the lock', where, _lastError());
-    try {
-      final info = fileIdentity('', fd: fd);
-      if (info == null || info.mode & 0xf000 != 0x8000 || info.uid != fileOwnerUid || libc.fchmod(fd, 0x180) != 0) {
-        throw FileSystemException('Unsafe lock', where);
-      }
       if (libc.flock(fd, _lockEx) != 0) throw FileSystemException('Could not lock', where, _lastError());
       final result = body();
       if (result is Future) throw ArgumentError('PrivateFolder.withLock requires a synchronous callback.');

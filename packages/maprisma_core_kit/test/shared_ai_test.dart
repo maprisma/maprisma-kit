@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:maprisma_core_kit/ai.dart';
+import 'package:maprisma_core_kit/files.dart' show PrivateFolder, makePrivateFolder;
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
@@ -195,6 +196,33 @@ void main() {
       final elsewhere = File(p.join(tmp.path, 'elsewhere.lock'))..writeAsStringSync('');
       Link(p.join(dir.path, 'settings.lock')).createSync(elsewhere.path);
       expect(() => writeSharedHelper(file, 'codex'), throwsA(isA<FileSystemException>()));
+      expect(File(file).existsSync(), isFalse);
+    });
+
+    test('round 3: a symlinked folder is refused also behind a trailing or doubled slash', () {
+      final real = Directory(p.join(tmp.path, 'elsewhere'))..createSync();
+      Process.runSync('chmod', ['0755', real.path]);
+      final sym = p.join(tmp.path, 'sym');
+      Link(sym).createSync(real.path);
+      expect(() => writeSharedHelper('$sym//settings.json', 'codex'), throwsA(isA<FileSystemException>()));
+      expect(() => PrivateFolder.open('$sym/'), throwsA(isA<FileSystemException>()));
+      expect(() => makePrivateFolder('$sym///'), throwsA(isA<FileSystemException>()));
+      expect(real.listSync(), isEmpty);
+      expect(FileStat.statSync(real.path).mode & 0x1ff, 0x1ed, reason: 'the target keeps 0755');
+    });
+
+    test('round 3: a FIFO or hard-linked lock file is refused without waiting', () {
+      final file = settings();
+      final dir = File(file).parent..createSync(recursive: true);
+      final lock = p.join(dir.path, 'settings.lock');
+      expect(Process.runSync('mkfifo', [lock]).exitCode, 0);
+      expect(() => writeSharedHelper(file, 'codex'), throwsA(isA<FileSystemException>()));
+      File(lock).deleteSync();
+      final other = File(p.join(tmp.path, 'other'))..writeAsStringSync('keep');
+      Process.runSync('chmod', ['0644', other.path]);
+      expect(Process.runSync('ln', [other.path, lock]).exitCode, 0);
+      expect(() => writeSharedHelper(file, 'codex'), throwsA(isA<FileSystemException>()));
+      expect(FileStat.statSync(other.path).mode & 0x1ff, 0x1a4, reason: 'the other file keeps 0644');
       expect(File(file).existsSync(), isFalse);
     });
   });
