@@ -402,6 +402,61 @@ Uint8List? readRegularBytes(
   }
 }
 
+/// What [readOwnFile] (and [PrivateFolder.readOwn]) found: [missing] only when there is no
+/// such file (`ENOENT`); otherwise [bytes], or `null` when the file cannot be read or is refused.
+typedef OwnFileRead = ({bool missing, Uint8List? bytes});
+
+const _eNoent = 2;
+
+/// Bounded read of [name] relative to the folder descriptor [dirFd] (`AT_FDCWD` for a path)
+/// that trusts only a file of this account. See [readOwnFile].
+OwnFileRead _readOwnAt(int dirFd, String name, int maxBytes) {
+  if (maxBytes < 0) throw ArgumentError(_msg('Invalid file size limit.'));
+  if (name.isEmpty || name.contains('\x00')) return (missing: false, bytes: null);
+  final libc = _Libc.instance;
+  final cName = _text(name);
+  int fd;
+  int error;
+  try {
+    fd = libc.openAt(dirFd, cName, _oRdonly | _oNonblock | _oNoctty | _oCloexec | _oNofollow, 0);
+    error = fd < 0 ? libc.errnoLocation().value : 0;
+  } finally {
+    libc.free(cName.cast());
+  }
+  if (fd < 0) return (missing: error == _eNoent, bytes: null);
+  final chunkSize = min(maxBytes + 1, 65536);
+  final buffer = _allocate(chunkSize);
+  try {
+    final identity = fileIdentity('', fd: fd);
+    if (identity == null ||
+        identity.mode & 0xf000 != 0x8000 ||
+        identity.uid != fileOwnerUid ||
+        identity.links != 1 ||
+        identity.mode & 0x12 != 0 ||
+        identity.size > maxBytes) {
+      return (missing: false, bytes: null);
+    }
+    final bytes = BytesBuilder(copy: false);
+    while (bytes.length <= maxBytes) {
+      final count = libc.read(fd, buffer, min(maxBytes + 1 - bytes.length, chunkSize));
+      if (count < 0) return (missing: false, bytes: null);
+      if (count == 0) break;
+      bytes.add(Uint8List.fromList(buffer.asTypedList(count)));
+    }
+    return (missing: false, bytes: bytes.length > maxBytes ? null : bytes.takeBytes());
+  } finally {
+    libc.close(fd);
+    libc.free(buffer.cast());
+  }
+}
+
+/// Bounded read of a file only this account controls: opened with
+/// `O_NOFOLLOW|O_NONBLOCK|O_NOCTTY|O_CLOEXEC` (a final symlink or a FIFO is never followed or
+/// waited on), then on the descriptor: a regular file owned by this account, one hard link, not
+/// writable by group or others, at most [maxBytes]. `missing` is `true` only when `open` fails
+/// with `ENOENT`; an unsearchable folder, a NUL in [path] or any refused file give `bytes: null`.
+OwnFileRead readOwnFile(String path, {int maxBytes = 512 * 1024}) => _readOwnAt(-100, path, maxBytes);
+
 /// Bounded configuration read without following a final symlink. `O_NONBLOCK`
 /// also prevents a replaced FIFO from blocking the isolate. Returns `''` when
 /// the file is missing, not a regular file, fails ownership checks, or exceeds [maxBytes].
@@ -680,6 +735,41 @@ final class PrivateFolder {
   void restrictToOwner() {
     if (_Libc.instance.fchmod(_fd, 0x1c0) != 0) {
       throw FileSystemException('chmod', path, _lastError());
+    }
+  }
+
+  /// [readOwnFile] of [name] in the pinned folder (`openat` on its descriptor).
+  OwnFileRead readOwn(String name, {int maxBytes = 512 * 1024}) {
+    _plain(name);
+    return _readOwnAt(_fd, name, maxBytes);
+  }
+
+  /// Runs [body] while holding an exclusive `flock` on the lock file [name] in the pinned
+  /// folder (created `0600` with `openat`, never through a symlink; it must be a regular file
+  /// of this account). [body] must be synchronous.
+  T withLock<T>(String name, T Function() body) {
+    _plain(name);
+    final libc = _Libc.instance;
+    final where = '$path/$name';
+    final cName = _text(name);
+    int fd;
+    try {
+      fd = libc.openAt(_fd, cName, _oWronly | _oCreat | _oNofollow | _oCloexec, 0x180);
+    } finally {
+      libc.free(cName.cast());
+    }
+    if (fd < 0) throw FileSystemException('Could not open the lock', where, _lastError());
+    try {
+      final info = fileIdentity('', fd: fd);
+      if (info == null || info.mode & 0xf000 != 0x8000 || info.uid != fileOwnerUid || libc.fchmod(fd, 0x180) != 0) {
+        throw FileSystemException('Unsafe lock', where);
+      }
+      if (libc.flock(fd, _lockEx) != 0) throw FileSystemException('Could not lock', where, _lastError());
+      final result = body();
+      if (result is Future) throw ArgumentError('PrivateFolder.withLock requires a synchronous callback.');
+      return result;
+    } finally {
+      libc.close(fd);
     }
   }
 

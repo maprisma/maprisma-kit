@@ -147,5 +147,55 @@ void main() {
       // a missing folder is still a missing file
       expect(readSharedObject(p.join(tmp.path, 'nothing', 'settings.json')), <String, dynamic>{});
     });
+
+    test('round 2: the folder decides missing vs unreadable by open(2) itself', () {
+      final file = settings();
+      final dir = File(file).parent..createSync(recursive: true);
+      addTearDown(() => Process.runSync('chmod', ['0700', dir.path]));
+      File(file).writeAsStringSync('{"helper":"claude"}');
+      Process.runSync('chmod', ['0400', dir.path]); // listable, not searchable
+      expect(readSharedObject(file), isNull);
+      Process.runSync('chmod', ['0700', dir.path]);
+      File(file).deleteSync();
+      Process.runSync('chmod', ['0100', dir.path]); // searchable, not listable: the file is missing
+      expect(readSharedObject(file), <String, dynamic>{});
+    });
+
+    test('round 2: a group- or world-writable settings.json is not trusted', () {
+      final file = settings();
+      File(file)
+        ..parent.createSync(recursive: true)
+        ..writeAsStringSync('{"helper":"claude"}');
+      Process.runSync('chmod', ['0666', file]);
+      expect(readSharedObject(file), isNull);
+      expect(() => writeSharedHelper(file, 'codex'), throwsA(isA<FileSystemException>()));
+      Process.runSync('chmod', ['0600', file]);
+      expect(readSharedHelper(file), 'claude');
+    });
+
+    test('round 2: an infinite number is unreadable, never a JsonUnsupportedObjectError', () {
+      final file = settings();
+      File(file)
+        ..parent.createSync(recursive: true)
+        ..writeAsStringSync('{"helper":"claude","x":[1e500]}');
+      expect(readSharedObject(file), isNull);
+      expect(() => writeSharedHelper(file, 'codex'), throwsA(isA<FileSystemException>()));
+    });
+
+    test('round 2: a path without a plain file name is refused before any folder is touched', () {
+      for (final bad in ['', '/', '${tmp.path}/x/', '${tmp.path}/x/..', '${tmp.path}/x/.', '${tmp.path}/a\x00b']) {
+        expect(() => writeSharedHelper(bad, 'codex'), throwsArgumentError, reason: bad);
+      }
+      expect(Directory('${tmp.path}/x').existsSync(), isFalse);
+    });
+
+    test('round 2: a symlinked lock file is refused', () {
+      final file = settings();
+      final dir = File(file).parent..createSync(recursive: true);
+      final elsewhere = File(p.join(tmp.path, 'elsewhere.lock'))..writeAsStringSync('');
+      Link(p.join(dir.path, 'settings.lock')).createSync(elsewhere.path);
+      expect(() => writeSharedHelper(file, 'codex'), throwsA(isA<FileSystemException>()));
+      expect(File(file).existsSync(), isFalse);
+    });
   });
 }

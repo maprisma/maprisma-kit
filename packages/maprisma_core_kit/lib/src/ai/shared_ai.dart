@@ -2,11 +2,12 @@
 /// `${XDG_CONFIG_HOME:-$HOME/.config}/maprisma-ai/settings.json`.
 ///
 /// Missing or unreadable files fall back to `"auto"`; a file not owned by this account, with
-/// more than one hard link, over 64 KiB or nested deeper than 64 levels counts as unreadable.
-/// Writes go through the pinned folder (`PrivateFolder`: a real directory of this account, not
-/// writable by group or others, then `fchmod` `0700`), preserve unknown keys, write file mode
-/// `0600`, lock on `settings.lock`, refuse to overwrite an existing unreadable file or to write
-/// one over 64 KiB, and replace atomically via `O_EXCL` + `renameat`.
+/// more than one hard link, writable by group or others, over 64 KiB, nested deeper than 64
+/// levels or holding an infinite number counts as unreadable. Writes go through the pinned
+/// folder (`PrivateFolder`: a real directory of this account, not writable by group or others,
+/// then `fchmod` `0700`): `flock` on `settings.lock`, the read, the new `0600` file (`O_EXCL`)
+/// and the `renameat` all use its descriptor. Unknown keys are preserved; an existing
+/// unreadable file is never overwritten, and a file over 64 KiB never written.
 library;
 
 import 'dart:convert';
@@ -37,45 +38,34 @@ bool validSharedHelperId(Object? v) => v is String && v != sharedHelperAuto && _
 /// Path to `maprisma-ai/settings.json` below [configHome].
 String sharedAiSettingsFile(String configHome) => '$configHome/maprisma-ai/settings.json';
 
-/// Reads `settings.json` without following symlinks (`O_NOFOLLOW`, bounded to 64 KiB):
-/// returns `{}` when the file does not exist, or `null` when it exists but cannot be
-/// read or is not a JSON object.
+/// Reads `settings.json` ([readOwnFile]: never through a symlink, bounded to 64 KiB, only a
+/// regular file of this account with one hard link, not writable by group or others): returns
+/// `{}` when the file does not exist, or `null` when it exists but cannot be read, is refused,
+/// is not a JSON object, is nested deeper than 64 levels or holds a number JSON cannot write
+/// back (`1e500`).
 Map<String, dynamic>? readSharedObject(String path) {
-  if (path.isEmpty || path.contains('\x00')) return null;
-  final FileSystemEntityType type;
-  try {
-    type = FileSystemEntity.typeSync(path, followLinks: false);
-  } on Object {
-    return null;
-  }
-  if (type == FileSystemEntityType.notFound) {
-    // notFound also stands for an unsearchable folder: the file is missing only when its
-    // folder can be listed or is missing itself
-    try {
-      File(path).parent.listSync(followLinks: false);
-    } on FileSystemException catch (e) {
-      if (e.osError?.errorCode != 2) return null; // ENOENT: no folder, no file
-    } on Object {
-      return null;
-    }
-    return {};
-  }
-  final bytes = readRegularBytes(path, maxBytes: _maxSettingsBytes, follow: false, requireOwner: true);
+  final found = readOwnFile(path, maxBytes: _maxSettingsBytes);
+  return found.missing ? {} : _decodeSettings(found.bytes);
+}
+
+Map<String, dynamic>? _decodeSettings(List<int>? bytes) {
   if (bytes == null) return null;
   try {
     final value = jsonDecode(utf8.decode(bytes));
-    return value is Map<String, dynamic> && !_tooDeep(value, 1) ? value : null;
+    return value is Map<String, dynamic> && !_unwritable(value, 1) ? value : null;
   } on FormatException {
     return null;
   }
 }
 
-bool _tooDeep(Object? v, int depth) {
+/// Too deep, or a value `jsonEncode` refuses (an infinite number).
+bool _unwritable(Object? v, int depth) {
+  if (v is double) return !v.isFinite;
   if (v is! Map && v is! List) return false;
   if (depth > _maxSettingsDepth) return true;
   final children = v is Map ? v.values : v as List;
   for (final c in children) {
-    if (_tooDeep(c, depth + 1)) return true;
+    if (_unwritable(c, depth + 1)) return true;
   }
   return false;
 }
@@ -87,19 +77,25 @@ String readSharedHelper(String path) {
 }
 
 /// Atomically writes [helper] (`"auto"` or a valid id; throws [ArgumentError] otherwise)
-/// while preserving all other keys in [path].
+/// while preserving all other keys in [path]. Throws [ArgumentError] for a [path] without a
+/// plain file name, and a [FileSystemException] when the folder or file is refused.
 void writeSharedHelper(String path, String helper) {
   if (helper != sharedHelperAuto && !validSharedHelperId(helper)) {
     throw ArgumentError.value(helper, 'helper');
   }
-  final file = File(path);
-  final name = file.uri.pathSegments.last;
-  // a real folder of this account, not writable by group or others, pinned by its descriptor
-  final folder = PrivateFolder.open(file.parent.path);
+  final cut = path.lastIndexOf('/');
+  final name = path.substring(cut + 1);
+  if (path.contains('\x00') || name.isEmpty || name == '.' || name == '..') {
+    throw ArgumentError.value(path, 'path', 'not a file path');
+  }
+  // a real folder of this account, not writable by group or others, pinned by its descriptor:
+  // the lock, the read, the new file and the rename all go through it
+  final folder = PrivateFolder.open(cut < 0 ? '.' : (cut == 0 ? '/' : path.substring(0, cut)));
   try {
     folder.restrictToOwner();
-    withFileLock('${folder.path}/settings.lock', () {
-      final data = readSharedObject(path);
+    folder.withLock('settings.lock', () {
+      final found = folder.readOwn(name, maxBytes: _maxSettingsBytes);
+      final data = found.missing ? <String, dynamic>{} : _decodeSettings(found.bytes);
       if (data == null) throw FileSystemException('Shared AI settings cannot be read', path);
       final bytes = utf8.encode('${jsonEncode({...data, 'helper': helper})}\n');
       // never write a file the next read would refuse (the old one stays as it is)
