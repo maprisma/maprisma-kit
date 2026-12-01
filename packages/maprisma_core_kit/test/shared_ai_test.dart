@@ -2,7 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:maprisma_core_kit/ai.dart';
-import 'package:maprisma_core_kit/files.dart' show PrivateFolder, makePrivateFolder;
+import 'package:maprisma_core_kit/files.dart' show PrivateFolder, makePrivateFolder, requirePrivateFolder;
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
@@ -207,6 +207,15 @@ void main() {
       expect(() => writeSharedHelper('$sym//settings.json', 'codex'), throwsA(isA<FileSystemException>()));
       expect(() => PrivateFolder.open('$sym/'), throwsA(isA<FileSystemException>()));
       expect(() => makePrivateFolder('$sym///'), throwsA(isA<FileSystemException>()));
+      expect(() => PrivateFolder.open('$sym/.'), throwsA(isA<FileSystemException>()));
+      expect(() => PrivateFolder.open('$sym/./'), throwsA(isA<FileSystemException>()));
+      expect(() => writeSharedHelper('$sym/./settings.json', 'codex'), throwsA(isA<FileSystemException>()));
+      final private = Directory(p.join(tmp.path, 'private'))..createSync();
+      Process.runSync('chmod', ['0700', private.path]);
+      final sym2 = p.join(tmp.path, 'sym2');
+      Link(sym2).createSync(private.path);
+      requirePrivateFolder(private.path);
+      expect(() => requirePrivateFolder('$sym2/'), throwsA(isA<FileSystemException>()));
       expect(real.listSync(), isEmpty);
       expect(FileStat.statSync(real.path).mode & 0x1ff, 0x1ed, reason: 'the target keeps 0755');
     });

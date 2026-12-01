@@ -331,7 +331,7 @@ bool ownFolder(String path) {
 
 /// Verifies [path] is a real (non-symlink) directory owned by this account with exact mode `0700`.
 void requirePrivateFolder(String path, {FileMessageFormatter? formatMessage}) {
-  final s = fileIdentity(path);
+  final s = fileIdentity(_trimTrailingSlashes(path));
   if (s == null || s.uid != fileOwnerUid || s.mode & 0xf000 != 0x4000 || s.mode & 0xfff != 0x1c0) {
     throw FileSystemException(_msg('Expected own private 0700 folder', const [], formatMessage), path);
   }
@@ -668,14 +668,21 @@ void writeNewPrivate(String path, List<int> bytes) {
   }
 }
 
-/// [path] without trailing slashes (`/` stays `/`): with one, `lstat`/`open` resolve a final
-/// symlink even with `O_NOFOLLOW`.
+/// [path] without trailing `/` and `/.` (`/` stays `/`, `.` stays `.`): with one, `lstat`/`open`
+/// resolve a final symlink even with `O_NOFOLLOW`.
 String _trimTrailingSlashes(String path) {
-  var end = path.length;
-  while (end > 1 && path.codeUnitAt(end - 1) == 0x2f) {
-    end--;
+  var out = path;
+  while (out.length > 1) {
+    if (out.endsWith('/')) {
+      out = out.substring(0, out.length - 1);
+    } else if (out.endsWith('/.')) {
+      out = out.substring(0, out.length - 2);
+      if (out.isEmpty) out = '/';
+    } else {
+      break;
+    }
   }
-  return end == path.length ? path : path.substring(0, end);
+  return out;
 }
 
 /// Creates a directory owned by this account with mode `0700` from creation; parent
@@ -727,12 +734,14 @@ final class PrivateFolder {
     final libc = _Libc.instance;
     final name = _text(path);
     int fd;
+    OSError? error;
     try {
       fd = libc.open(name, _oDirectory | _oNofollow | _oCloexec, 0);
+      if (fd < 0) error = _lastError(); // before free can change errno
     } finally {
       libc.free(name.cast());
     }
-    if (fd < 0) throw FileSystemException('open', path, _lastError());
+    if (fd < 0) throw FileSystemException('open', path, error);
     final info = fileIdentity('', fd: fd);
     if (info == null || info.mode & 0xf000 != 0x4000 || info.uid != fileOwnerUid || info.mode & 0x12 != 0) {
       libc.close(fd);
