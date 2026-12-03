@@ -107,7 +107,20 @@ void writeSharedHelper(String path, String helper) {
   }
 }
 
-/// Resolves [choice] against the list of [ready] helper ids in preference order,
-/// falling back to the first ready helper (`null` if none are ready).
-String? resolveSharedHelper(String choice, List<String> ready) =>
-    choice != sharedHelperAuto && ready.contains(choice) ? choice : ready.firstOrNull;
+/// Whether [id] is a local model server an app talks to itself over loopback (llama-server,
+/// Ollama, LM Studio: `llama:` / `ollama:` / `lmstudio:`). An AI agent is never local, whatever
+/// model it is set up with (pi or Hermes can switch to an online model under the same id).
+bool isLocalServerHelperId(String id) =>
+    id.startsWith('llama:') || id.startsWith('ollama:') || id.startsWith('lmstudio:');
+
+/// Resolves [choice] against the [ready] helper ids (in the app's preference order).
+///
+/// A chosen helper (not `"auto"`) is used only while it is ready: otherwise `null` (the app says
+/// it is not available), never another helper, so a chosen local model that is down never hands
+/// the question to a signed-in cloud agent. `"auto"` (or an empty choice) picks the first ready
+/// local model server ([isLocalServerHelperId]), else the first ready helper; `null` when none
+/// is ready.
+String? resolveSharedHelper(String choice, List<String> ready) {
+  if (choice.isNotEmpty && choice != sharedHelperAuto) return ready.contains(choice) ? choice : null;
+  return ready.where(isLocalServerHelperId).firstOrNull ?? ready.firstOrNull;
+}

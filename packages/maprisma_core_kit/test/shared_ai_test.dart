@@ -30,8 +30,23 @@ void main() {
 
     expect(() => writeSharedHelper(file, '../evil'), throwsArgumentError);
     expect(resolveSharedHelper('codex', ['claude', 'codex']), 'codex');
-    expect(resolveSharedHelper('missing', ['claude', 'codex']), 'claude');
     expect(resolveSharedHelper('auto', []), isNull);
+  });
+
+  test('resolveSharedHelper: a chosen helper that is not ready is never replaced (0.3.2)', () {
+    // a chosen local model that is down never hands the question to a signed-in cloud agent
+    expect(resolveSharedHelper('ollama:llama3.2', ['claude', 'codex']), isNull);
+    expect(resolveSharedHelper('missing', ['claude', 'codex']), isNull);
+    expect(resolveSharedHelper('codex', []), isNull);
+    expect(resolveSharedHelper('ollama:llama3.2', ['claude', 'ollama:llama3.2']), 'ollama:llama3.2');
+    // automatic: local model servers first, else the first ready helper
+    expect(resolveSharedHelper('auto', ['claude', 'pi', 'lmstudio:qwen', 'ollama:llama3.2']), 'lmstudio:qwen');
+    expect(resolveSharedHelper('', ['claude', 'llama:gemma']), 'llama:gemma');
+    expect(resolveSharedHelper('auto', ['claude', 'codex']), 'claude');
+    // an agent is never local, also pi with a local provider
+    expect(isLocalServerHelperId('pi:ollama/qwen'), isFalse);
+    expect(isLocalServerHelperId('hermes'), isFalse);
+    expect(isLocalServerHelperId('ollama:qwen'), isTrue);
   });
 
   test('helper ids up to the longest an app offers (pi:<provider>/<model>, 260 characters)', () {
