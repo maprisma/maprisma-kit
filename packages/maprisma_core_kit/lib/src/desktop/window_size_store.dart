@@ -4,6 +4,8 @@ import 'dart:io';
 import 'dart:math';
 
 import '../files/paths.dart';
+import '../files/private_files.dart' show readRegularBytes;
+import '../process/bounded.dart';
 import 'desktop_look.dart' show kdeIniValue;
 
 /// Rule 5a: a main window opens at the size the user last gave it. The runner reports the
@@ -41,8 +43,9 @@ bool tiledByMaprismaTiling(String appId, {Map<String, String>? environment, Stri
 
   String text;
   try {
-    final file = File('${xdgConfigHome(env)}/kwinrc');
-    text = file.lengthSync() > 1024 * 1024 ? '' : file.readAsStringSync();
+    // one descriptor, non-blocking (a FIFO or device there never blocks or floods), at most 1 MiB
+    final bytes = readRegularBytes('${xdgConfigHome(env)}/kwinrc', maxBytes: 1024 * 1024, follow: true);
+    text = bytes == null ? '' : utf8.decode(bytes, allowMalformed: true);
   } on Object {
     text = '';
   }
@@ -206,7 +209,7 @@ final class WindowPlaceKeeper {
     int? processId,
   }) : _saved = saved,
        _env = environment ?? Platform.environment,
-       _run = run ?? ((args) => Process.run('hyprctl', args)),
+       _run = run ?? _hyprctl,
        _pid = processId ?? pid;
 
   final Future<void> Function(int x, int y) save;
@@ -253,8 +256,13 @@ final class WindowPlaceKeeper {
     if (clients == null) return;
     final at = hyprPosition(clients, _pid);
     if (at == null || at == _saved) return;
+    final before = _saved;
     _saved = at;
-    await save(at.$1, at.$2);
+    try {
+      await save(at.$1, at.$2);
+    } on Object {
+      _saved = before; // not saved: the next sample tries again (never an unhandled error)
+    }
   }
 
   /// Polls `hyprctl -j clients` until mapped (up to 3 s) and moves the window back to its saved position.
@@ -293,6 +301,20 @@ final class WindowPlaceKeeper {
   void dispose() => _timer?.cancel();
 }
 
+/// Largest `hyprctl` answer read (`-j clients` lists every window with its title).
+const _maxHyprctlBytes = 4 * 1024 * 1024;
+
+/// `hyprctl [args]` bounded in bytes and time ([readBoundedText]: killed when a bound is hit, so
+/// a stalled `hyprctl` never piles up behind the 2-second sampling), as a [ProcessResult].
+Future<ProcessResult> _hyprctl(List<String> args) async {
+  final out = await readBoundedText(
+    ['hyprctl', ...args],
+    maxBytes: _maxHyprctlBytes,
+    timeout: const Duration(seconds: 2),
+  );
+  return ProcessResult(0, out == null ? 1 : 0, out ?? '', '');
+}
+
 /// On Hyprland, returns `true` when this process's window is tiled or fullscreen (not a user-chosen size).
 Future<bool> hyprlandSizeNotUsers({
   Map<String, String>? environment,
@@ -302,8 +324,7 @@ Future<bool> hyprlandSizeNotUsers({
   final env = environment ?? Platform.environment;
   if (!_hyprlandDesktop(env)) return false;
   try {
-    final result = await (clients ?? () => Process.run('hyprctl', ['-j', 'clients']))()
-        .timeout(const Duration(seconds: 2));
+    final result = await (clients ?? () => _hyprctl(['-j', 'clients']))().timeout(const Duration(seconds: 2));
     if (result.exitCode != 0) return false;
     return hyprNotUsers(result.stdout.toString(), processId ?? pid) ?? false;
   } on Object {

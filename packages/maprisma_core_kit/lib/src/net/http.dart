@@ -89,7 +89,14 @@ final class IoFetcher implements Fetcher {
     int maxBytes = 8 << 20,
     String? etag,
   }) async {
-    final initialUri = Uri.parse(url);
+    final Uri initialUri;
+    try {
+      initialUri = Uri.parse(url);
+    } on FormatException {
+      // e.g. a server's `Link: <…>; rel="next"` that is no valid address: a FetchError, never a crash
+      final shown = url.length > 80 ? '${url.substring(0, 80)}…' : url;
+      throw FetchError(_format('{0} cannot be reached: {1}', [shown, 'invalid address']));
+    }
     if (initialUri.scheme != 'https') {
       throw FetchError(_format('Only https is fetched: {0}', [initialUri.host]));
     }
@@ -118,6 +125,11 @@ final class IoFetcher implements Fetcher {
       for (var redirects = 0; redirects <= maxRedirects; redirects++) {
         if (aborted) throw TimeoutException('Request aborted');
         final request = await _client.getUrl(currentUri);
+        if (aborted) {
+          // timed out while connecting: this request is never sent
+          request.abort();
+          throw TimeoutException('Request aborted');
+        }
         activeRequest = request;
         request.followRedirects = false;
         activeHeaders.forEach(request.headers.set);
@@ -138,7 +150,15 @@ final class IoFetcher implements Fetcher {
           if (redirects == maxRedirects) {
             throw FetchError(_format('Too many redirects from {0}.', [currentUri.host]), status: response.statusCode);
           }
-          final nextUri = currentUri.resolve(location);
+          final Uri nextUri;
+          try {
+            nextUri = currentUri.resolve(location);
+          } on FormatException {
+            throw FetchError(
+              _format('{0} cannot be reached: {1}', [currentUri.host, 'invalid redirect address']),
+              status: response.statusCode,
+            );
+          }
           if (nextUri.scheme != 'https') {
             throw FetchError(_format('Only https is fetched: {0}', [nextUri.host]));
           }

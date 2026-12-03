@@ -71,6 +71,10 @@ bool _unwritable(Object? v, int depth) {
 }
 
 /// Returns the shared helper choice (`"auto"` or a valid helper id).
+///
+/// A file that exists but is refused or unreadable also reads as `"auto"`. An app that must
+/// fail closed then (never let Automatic pick a cloud agent for someone who chose a local
+/// model) checks `readSharedObject(path) == null` first.
 String readSharedHelper(String path) {
   final v = readSharedObject(path)?['helper'];
   return validSharedHelperId(v) ? v as String : sharedHelperAuto;

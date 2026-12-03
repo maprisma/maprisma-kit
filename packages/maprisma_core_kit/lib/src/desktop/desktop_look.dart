@@ -14,6 +14,7 @@ import 'dart:io';
 import 'package:path/path.dart' as p;
 
 import '../files/paths.dart';
+import '../files/private_files.dart' show readRegularBytes;
 import '../process/bounded.dart';
 
 /// Filesystem roots used by [desktopLook] and [readDesktopLook] (overridable in tests).
@@ -294,6 +295,11 @@ bool _isDarkHex(String hex) {
 }
 
 String? _readBounded(String path, int maxBytes) {
+  if (Platform.isLinux) {
+    // checked and read on one descriptor (O_NONBLOCK: a FIFO never blocks, no size race)
+    final bytes = readRegularBytes(path, maxBytes: maxBytes, follow: true);
+    return bytes == null ? null : utf8.decode(bytes, allowMalformed: true);
+  }
   try {
     final f = File(path);
     if (FileSystemEntity.typeSync(path) != FileSystemEntityType.file || f.lengthSync() > maxBytes) return null;
@@ -343,7 +349,8 @@ int _cosmicRounding(LookPaths paths) {
   final radii = _cosmicConfig(paths, theme, 'corner_radii');
   final small = radii == null ? null : ronField(radii, 'radius_s');
   final first = small == null ? null : RegExp(r'([0-9.]+)').firstMatch(small)?[1];
-  return first == null ? 8 : double.tryParse(first)?.round() ?? 8;
+  final v = first == null ? null : double.tryParse(first);
+  return v == null || !v.isFinite ? 8 : v.clamp(0, 64).round();
 }
 
 /// Extracts the value after `key:` at the first nesting level of a RON struct, or `null`.

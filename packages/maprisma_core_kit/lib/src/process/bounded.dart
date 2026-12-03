@@ -157,7 +157,8 @@ Future<(int?, String)> runBounded(
     out.add(chunk);
   }
 
-  final streams = [process.stdout.listen(take).asFuture<void>(), process.stderr.listen(take).asFuture<void>()];
+  final subs = [process.stdout.listen(take), process.stderr.listen(take)];
+  final streams = [for (final sub in subs) sub.asFuture<void>()];
   var checking = false;
   final watch = stopWhen == null
       ? null
@@ -169,6 +170,8 @@ Future<(int?, String)> runBounded(
               tooMuch = true;
               killAll();
             }
+          } on Object {
+            // a failing check stops nothing (never an unhandled error in the timer)
           } finally {
             checking = false;
           }
@@ -182,6 +185,10 @@ Future<(int?, String)> runBounded(
   } on TimeoutException {
     watch?.cancel();
     killAll();
+    // a child that keeps the pipes open (outside the group) leaves no reader behind
+    for (final sub in subs) {
+      sub.cancel().ignore();
+    }
     return (null, utf8.decode(out.takeBytes(), allowMalformed: true));
   }
 }
@@ -192,6 +199,7 @@ final int Function(int, int)? _linuxKill = Platform.isLinux
 
 bool _killProcessGroup(int pid) {
   final kill = _linuxKill;
-  if (kill == null) return false;
+  // kill(0 or -1, …) would hit this app's own group or every process of the account
+  if (kill == null || pid <= 1) return false;
   return kill(-pid, 9) == 0;
 }

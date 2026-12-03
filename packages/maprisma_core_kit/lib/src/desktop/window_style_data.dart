@@ -24,16 +24,12 @@ const _maxBytes = 4096;
 String windowsFilePath([Map<String, String>? env]) => '${xdgConfigHome(env)}/maprisma/windows.json';
 
 /// Reads `windows.json`: regular file only (never follows symlinks), at most 4 KiB,
-/// lenient JSON; returns `{}` on anything else.
+/// lenient JSON; returns `{}` on anything else. On Linux only a file of this account with one
+/// hard link, not writable by group or others, counts ([readOwnFile]).
 Map<String, dynamic> readWindowsFile([Map<String, String>? env]) {
   final path = windowsFilePath(env);
   try {
-    if (Platform.isLinux) {
-      final text = readRegularNoFollow(path, maxBytes: _maxBytes);
-      if (text.isEmpty) return {};
-      final value = jsonDecode(text);
-      return value is Map<String, dynamic> ? value : {};
-    }
+    if (Platform.isLinux) return _decodeWindows(readOwnFile(path, maxBytes: _maxBytes).bytes);
     if (FileSystemEntity.typeSync(path, followLinks: false) != FileSystemEntityType.file) return {};
     final file = File(path).openSync();
     try {
@@ -45,6 +41,16 @@ Map<String, dynamic> readWindowsFile([Map<String, String>? env]) {
       file.closeSync();
     }
   } on Object {
+    return {};
+  }
+}
+
+Map<String, dynamic> _decodeWindows(List<int>? bytes) {
+  if (bytes == null || bytes.isEmpty) return {};
+  try {
+    final value = jsonDecode(utf8.decode(bytes, allowMalformed: true));
+    return value is Map<String, dynamic> ? value : {};
+  } on FormatException {
     return {};
   }
 }
@@ -80,18 +86,25 @@ double windowAlpha(String resolved) => switch (resolved) {
 
 /// Writes one key to `windows.json`, preserving all other keys.
 ///
-/// On Linux, creates the folder privately (`0700` when missing), serializes concurrent
-/// read-modify-writes under `windows.lock` (`flock`), and replaces `windows.json`
-/// atomically with mode `0600` (`O_NOFOLLOW | O_EXCL` + `fsync` + rename).
+/// On Linux, everything goes through the pinned folder ([PrivateFolder]: a real directory of
+/// this account, not writable by group or others, then `0700`): the `flock` on `windows.lock`,
+/// the read ([readOwnFile] rules) and the atomic `0600` replace of `windows.json`
+/// (`O_EXCL` + `fsync` + `renameat`) all use its descriptor. Throws a [FileSystemException]
+/// when the folder is refused.
 Future<void> writeWindowsSetting(String key, Object value, [Map<String, String>? env]) async {
   final path = windowsFilePath(env);
   final dir = Directory(File(path).parent.path);
   if (Platform.isLinux) {
-    makePrivateFolder(dir.path);
-    withFileLock('${dir.path}/windows.lock', () {
-      final settings = readWindowsFile(env)..[key] = value;
-      atomicPrivateWrite(path, '${const JsonEncoder.withIndent('  ').convert(settings)}\n');
-    });
+    final folder = PrivateFolder.open(dir.path);
+    try {
+      folder.restrictToOwner();
+      folder.withLock('windows.lock', () {
+        final settings = _decodeWindows(folder.readOwn('windows.json', maxBytes: _maxBytes).bytes)..[key] = value;
+        folder.replace('windows.json', utf8.encode('${const JsonEncoder.withIndent('  ').convert(settings)}\n'));
+      });
+    } finally {
+      folder.close();
+    }
     return;
   }
   await dir.create(recursive: true);
