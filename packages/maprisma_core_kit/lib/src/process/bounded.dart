@@ -36,7 +36,7 @@ Future<Uint8List?> readBoundedBytes(
     return null;
   }
   process.stdin.close().ignore();
-  final err = process.stderr.drain<void>();
+  final err = process.stderr.drain<void>()..ignore();
   final out = BytesBuilder(copy: false);
   var tooMuch = false;
   final done = Completer<void>();
@@ -59,10 +59,17 @@ Future<Uint8List?> readBoundedBytes(
       if (!done.isCompleted) done.complete();
     },
   );
+  // one deadline for the whole run (not [timeout] per step)
+  final clock = Stopwatch()..start();
+  Duration left() {
+    final rest = timeout - clock.elapsed;
+    return rest.isNegative ? Duration.zero : rest;
+  }
+
   try {
-    await done.future.timeout(timeout);
-    final code = await process.exitCode.timeout(timeout);
-    await err.timeout(timeout, onTimeout: () {});
+    await done.future.timeout(left());
+    final code = await process.exitCode.timeout(left());
+    await err.timeout(left(), onTimeout: () {});
     if (tooMuch || !(okCodes.contains(code) || okCodes.isEmpty)) return null;
     return out.takeBytes();
   } on TimeoutException {
@@ -180,7 +187,16 @@ Future<(int?, String)> runBounded(
     final code = await process.exitCode.timeout(timeout);
     watch?.cancel();
     if (group) _killProcessGroup(process.pid);
-    await Future.wait(streams).timeout(tooMuch ? const Duration(seconds: 1) : timeout, onTimeout: () => const []);
+    await Future.wait(streams).timeout(
+      tooMuch ? const Duration(seconds: 1) : timeout,
+      onTimeout: () {
+        // a child outside the group keeps the pipes open: no reader is left behind
+        for (final sub in subs) {
+          sub.cancel().ignore();
+        }
+        return const [];
+      },
+    );
     return (tooMuch ? null : code, utf8.decode(out.takeBytes(), allowMalformed: true));
   } on TimeoutException {
     watch?.cancel();

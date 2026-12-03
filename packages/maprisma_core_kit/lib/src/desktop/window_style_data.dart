@@ -49,10 +49,18 @@ Map<String, dynamic> _decodeWindows(List<int>? bytes) {
   if (bytes == null || bytes.isEmpty) return {};
   try {
     final value = jsonDecode(utf8.decode(bytes, allowMalformed: true));
-    return value is Map<String, dynamic> ? value : {};
+    return value is Map<String, dynamic> && _writable(value, 1) ? value : {};
   } on FormatException {
     return {};
   }
+}
+
+/// Values `jsonEncode` can write back: finite numbers, at most 16 levels deep.
+bool _writable(Object? v, int depth) {
+  if (v is double) return v.isFinite;
+  if (v is! Map && v is! List) return true;
+  if (depth > 16) return false;
+  return (v is Map ? v.values : v as List).every((c) => _writable(c, depth + 1));
 }
 
 /// The chosen style (`'solid'` when unset or unknown).
@@ -100,7 +108,10 @@ Future<void> writeWindowsSetting(String key, Object value, [Map<String, String>?
       folder.restrictToOwner();
       folder.withLock('windows.lock', () {
         final settings = _decodeWindows(folder.readOwn('windows.json', maxBytes: _maxBytes).bytes)..[key] = value;
-        folder.replace('windows.json', utf8.encode('${const JsonEncoder.withIndent('  ').convert(settings)}\n'));
+        final bytes = utf8.encode('${const JsonEncoder.withIndent('  ').convert(settings)}\n');
+        // never write a file the next read would refuse
+        if (bytes.length > _maxBytes) throw FileSystemException('windows.json would be too large', path);
+        folder.replace('windows.json', bytes);
       });
     } finally {
       folder.close();

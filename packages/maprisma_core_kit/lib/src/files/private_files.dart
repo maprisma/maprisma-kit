@@ -19,12 +19,22 @@ const _oCreat = 0x40;
 const _oExcl = 0x80;
 const _oNoctty = 0x100;
 const _oNonblock = 0x800;
-const _oDirectory = 0x10000;
-const _oNofollow = 0x20000;
+// O_DIRECTORY / O_NOFOLLOW differ per architecture: arm and arm64 use 0x4000 / 0x8000 (there
+// 0x10000 is O_DIRECT and 0x20000 O_LARGEFILE); x86, x86_64 and riscv the asm-generic values.
+// Any other Linux ABI is refused in [_Libc] (its other flags may differ too).
+const _armAbis = {Abi.linuxArm, Abi.linuxArm64};
+const _genericAbis = {Abi.linuxX64, Abi.linuxIA32, Abi.linuxRiscv64, Abi.linuxRiscv32};
+final _oDirectory = _armAbis.contains(Abi.current()) ? 0x4000 : 0x10000;
+final _oNofollow = _armAbis.contains(Abi.current()) ? 0x8000 : 0x20000;
 const _oCloexec = 0x80000;
 const _lockEx = 2;
 const _lockNb = 4;
 const _eAgain = 11; // EAGAIN == EWOULDBLOCK on Linux
+
+var _tempSerial = 0;
+
+/// pid, time and a counter: two writes in the same microsecond never pick the same temp name.
+String _tempSuffix() => '$pid.${DateTime.now().microsecondsSinceEpoch}.${_tempSerial++}';
 
 /// Formats a user-facing error template containing `{0}`, `{1}`, ... placeholders.
 typedef FileMessageFormatter = String Function(String template, List<Object?> values);
@@ -47,6 +57,9 @@ final class _Libc {
   _Libc._() {
     if (!Platform.isLinux) {
       throw UnsupportedError('maprisma_core_kit private file primitives require Linux.');
+    }
+    if (!_armAbis.contains(Abi.current()) && !_genericAbis.contains(Abi.current())) {
+      throw UnsupportedError('maprisma_core_kit private file primitives: unknown open(2) flags on ${Abi.current()}.');
     }
     _lib = DynamicLibrary.open('libc.so.6');
     malloc = _lib.lookupFunction<Pointer<Void> Function(IntPtr), Pointer<Void> Function(int)>('malloc');
@@ -492,6 +505,7 @@ class StagingFile {
        _format = formatMessage {
     final libc = _Libc.instance;
     final name = _text(path);
+    OSError? error;
     try {
       fd = libc.open(name, _oRdwr | _oNofollow | _oCloexec | _oNonblock | _oCreat | _oExcl, mode);
       if (fd >= 0) {
@@ -499,10 +513,11 @@ class StagingFile {
       } else if (!exclusive) {
         fd = libc.open(name, _oRdwr | _oNofollow | _oCloexec | _oNonblock, mode);
       }
+      if (fd < 0) error = _lastError(); // before free can change errno
     } finally {
       libc.free(name.cast());
     }
-    if (fd < 0) throw FileSystemException(_msg('Cannot open staging file', const [], _format), path, _lastError());
+    if (fd < 0) throw FileSystemException(_msg('Cannot open staging file', const [], _format), path, error);
     final info = fileIdentity('', fd: fd);
     if (info == null || info.uid != fileOwnerUid || info.links != 1 || info.mode & 0xf000 != 0x8000) {
       close();
@@ -612,7 +627,7 @@ void atomicPrivateWriteBytes(
     makePrivateFolder(dir.path);
   }
   if (privateFolder) requirePrivateFolder(dir.path, formatMessage: formatMessage);
-  final temp = '${dir.path}/.${File(path).uri.pathSegments.last}.$pid.${DateTime.now().microsecondsSinceEpoch}';
+  final temp = '${dir.path}/.${File(path).uri.pathSegments.last}.${_tempSuffix()}';
   final output = StagingFile(temp, exclusive: true, formatMessage: formatMessage);
   try {
     output.add(bytes);
@@ -637,12 +652,14 @@ void writeNewPrivate(String path, List<int> bytes) {
   final libc = _Libc.instance;
   final name = _text(path);
   int fd;
+  OSError? error;
   try {
     fd = libc.open(name, _oWronly | _oNofollow | _oCloexec | _oCreat | _oExcl, 0x180);
+    if (fd < 0) error = _lastError(); // before free can change errno
   } finally {
     libc.free(name.cast());
   }
-  if (fd < 0) throw FileSystemException('open', path, _lastError());
+  if (fd < 0) throw FileSystemException('open', path, error);
   final buffer = _allocate(bytes.isEmpty ? 1 : bytes.length);
   var ok = false;
   try {
@@ -891,7 +908,7 @@ final class PrivateFolder {
   void replace(String name, List<int> bytes) {
     _plain(name);
     final libc = _Libc.instance;
-    final temp = '.$name.$pid.${DateTime.now().microsecondsSinceEpoch}.tmp';
+    final temp = '.$name.${_tempSuffix()}.tmp';
     writeNew(temp, bytes);
     final from = _text(temp);
     final to = _text(name);

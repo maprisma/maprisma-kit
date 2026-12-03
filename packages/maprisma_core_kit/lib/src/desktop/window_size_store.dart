@@ -220,6 +220,8 @@ final class WindowPlaceKeeper {
   (int, int)? _saved;
   Timer? _timer;
   bool _shown = true;
+  bool _sampling = false; // one sample at a time (a slow hyprctl or save never overlaps the next)
+  bool _disposed = false; // nothing is saved or moved after dispose
 
   bool get active =>
       _env['FLUTTER_TEST'] != 'true' && (_env['MAPRISMA_OFFSHOT'] ?? '').isEmpty && _hyprlandDesktop(_env);
@@ -252,16 +254,22 @@ final class WindowPlaceKeeper {
 
   /// Samples the current floating position and saves it when changed.
   Future<void> sample() async {
-    final clients = await _ask(['-j', 'clients']);
-    if (clients == null) return;
-    final at = hyprPosition(clients, _pid);
-    if (at == null || at == _saved) return;
-    final before = _saved;
-    _saved = at;
+    if (_sampling || _disposed) return;
+    _sampling = true;
     try {
-      await save(at.$1, at.$2);
-    } on Object {
-      _saved = before; // not saved: the next sample tries again (never an unhandled error)
+      final clients = await _ask(['-j', 'clients']);
+      if (clients == null || _disposed) return;
+      final at = hyprPosition(clients, _pid);
+      if (at == null || at == _saved) return;
+      final before = _saved;
+      _saved = at;
+      try {
+        await save(at.$1, at.$2);
+      } on Object {
+        _saved = before; // not saved: the next sample tries again (never an unhandled error)
+      }
+    } finally {
+      _sampling = false;
     }
   }
 
@@ -271,13 +279,15 @@ final class WindowPlaceKeeper {
     if (place == null) return;
     for (var i = 0; i < 60; i++) {
       await Future<void>.delayed(const Duration(milliseconds: 50));
+      if (_disposed) return;
       final clients = await _ask(['-j', 'clients']);
-      if (clients == null) return;
+      if (clients == null || _disposed) return;
       if (hyprNotUsers(clients, _pid) == null) continue;
       if (hyprNotUsers(clients, _pid) == true) return;
       final size = _sizeOf(clients);
       if (hyprPosition(clients, _pid) == place || size == null) return;
       final monitors = await _ask(['-j', 'monitors']);
+      if (_disposed) return;
       if (monitors != null && onAMonitor(monitors, place, size)) {
         await _ask([
           'eval',
@@ -289,7 +299,14 @@ final class WindowPlaceKeeper {
   }
 
   (int, int)? _sizeOf(String clientsJson) {
-    for (final client in jsonDecode(clientsJson) as List) {
+    final Object? list;
+    try {
+      list = jsonDecode(clientsJson);
+    } on FormatException {
+      return null;
+    }
+    if (list is! List) return null;
+    for (final client in list) {
       if (client is Map && client['pid'] == _pid && client['size'] is List) {
         final s = client['size'] as List;
         if (s.length == 2 && s[0] is int && s[1] is int) return (s[0] as int, s[1] as int);
@@ -298,7 +315,10 @@ final class WindowPlaceKeeper {
     return null;
   }
 
-  void dispose() => _timer?.cancel();
+  void dispose() {
+    _disposed = true;
+    _timer?.cancel();
+  }
 }
 
 /// Largest `hyprctl` answer read (`-j clients` lists every window with its title).

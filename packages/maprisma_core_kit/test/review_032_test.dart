@@ -1,6 +1,7 @@
 // v0.3.2 review (agy round 1): bounded hyprctl and a failing position save, malformed addresses as
 // FetchError, windows.json through the pinned folder, non-blocking kwinrc / COSMIC reads, finite
 // COSMIC rounding, and runBounded with a failing stopWhen.
+import 'dart:async';
 import 'dart:io';
 
 import 'package:maprisma_core_kit/maprisma_core_kit.dart';
@@ -86,6 +87,64 @@ void main() {
     expect(desktopLook(desktop: DesktopId.cosmic, paths: paths())['rounding'], 8);
     radius('900.0');
     expect(desktopLook(desktop: DesktopId.cosmic, paths: paths())['rounding'], 64);
+  });
+
+  test('WindowPlaceKeeper: no overlapping samples, nothing saved after dispose', () async {
+    final saves = <(int, int)>[];
+    final gate = Completer<void>();
+    var x = 1;
+    final keeper = WindowPlaceKeeper(
+      saved: null,
+      processId: 10,
+      environment: const {},
+      run: (_) async => ProcessResult(0, 0, '[{"pid": 10, "floating": true, "fullscreen": 0, "at": [${x++}, 0]}]', ''),
+      save: (x, y) async {
+        saves.add((x, y));
+        await gate.future;
+      },
+    );
+    final first = keeper.sample();
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    await keeper.sample(); // the first still saves: skipped
+    gate.complete();
+    await first;
+    expect(saves, [(1, 0)]);
+    keeper.dispose();
+    await keeper.sample();
+    expect(saves, [(1, 0)]);
+  });
+
+  test('readSharedHelperStrict fails closed on a refused file or a bad helper', () {
+    final file = '${tmp.path}/maprisma-ai/settings.json';
+    expect(readSharedHelperStrict(file), sharedHelperAuto); // missing
+    writeSharedHelper(file, 'ollama:llama3.2');
+    expect(readSharedHelperStrict(file), 'ollama:llama3.2');
+    File(file).writeAsStringSync('{"helper": "bad id with spaces"}');
+    expect(readSharedHelper(file), sharedHelperAuto);
+    expect(readSharedHelperStrict(file), isNull);
+    File(file).writeAsStringSync('{"other": 1}');
+    expect(readSharedHelperStrict(file), sharedHelperAuto);
+    File(file).writeAsStringSync('{"helper": "codex"}');
+    Process.runSync('chmod', ['0666', file]);
+    expect(readSharedHelperStrict(file), isNull);
+  });
+
+  test('windows.json: an unwritable value is not kept, a too large result is never written', () async {
+    final env = {'HOME': tmp.path, 'XDG_CONFIG_HOME': '${tmp.path}/config', 'XDG_STATE_HOME': '${tmp.path}/state'};
+    File(windowsFilePath(env))
+      ..createSync(recursive: true)
+      ..writeAsStringSync('{"style": "glassy", "x": 1e500}');
+    expect(chosenWindowStyle(env), 'solid');
+    await writeWindowsSetting('theme_blur', true, env);
+    expect(readWindowsFile(env), {'theme_blur': true});
+    await expectLater(writeWindowsSetting('pad', 'x' * 5000, env), throwsA(isA<FileSystemException>()));
+    expect(readWindowsFile(env), {'theme_blur': true});
+  });
+
+  test('readBoundedText: one deadline for the whole run', () async {
+    final clock = Stopwatch()..start();
+    expect(await readBoundedText(['/bin/sh', '-c', 'sleep 3'], timeout: const Duration(milliseconds: 300)), isNull);
+    expect(clock.elapsed, lessThan(const Duration(seconds: 2)));
   });
 
   test('runBounded: a throwing stopWhen stops nothing and raises nothing', () async {

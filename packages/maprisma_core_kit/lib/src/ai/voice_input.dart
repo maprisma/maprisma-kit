@@ -297,6 +297,7 @@ abstract final class VoiceInput {
         out.addAll(b);
         if (out.length > statusMaxBytes) {
           tooMuch = true;
+          p.kill(ProcessSignal.sigkill); // at once: never wait out statusTimeout for an answer refused anyway
           if (!done.isCompleted) done.complete();
         }
       },

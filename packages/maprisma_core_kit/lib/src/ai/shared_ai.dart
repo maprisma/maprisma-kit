@@ -72,12 +72,24 @@ bool _unwritable(Object? v, int depth) {
 
 /// Returns the shared helper choice (`"auto"` or a valid helper id).
 ///
-/// A file that exists but is refused or unreadable also reads as `"auto"`. An app that must
-/// fail closed then (never let Automatic pick a cloud agent for someone who chose a local
-/// model) checks `readSharedObject(path) == null` first.
+/// A file that exists but is refused or unreadable, or a `helper` that is no valid id, also
+/// reads as `"auto"`. An app that must fail closed then (never let Automatic pick a cloud agent
+/// for someone who chose a local model) uses [readSharedHelperStrict].
 String readSharedHelper(String path) {
   final v = readSharedObject(path)?['helper'];
   return validSharedHelperId(v) ? v as String : sharedHelperAuto;
+}
+
+/// [readSharedHelper] that fails closed, with one read: `"auto"` only when the file or its
+/// `helper` key is missing or says `"auto"`; `null` when the file exists but is refused or
+/// unreadable, or its `helper` is anything else that is no valid id (the app then says the
+/// choice cannot be read instead of picking a helper itself).
+String? readSharedHelperStrict(String path) {
+  final data = readSharedObject(path);
+  if (data == null) return null;
+  final v = data['helper'];
+  if (v == null || v == sharedHelperAuto) return sharedHelperAuto;
+  return validSharedHelperId(v) ? v as String : null;
 }
 
 /// Atomically writes [helper] (`"auto"` or a valid id; throws [ArgumentError] otherwise)

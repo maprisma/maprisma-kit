@@ -9,6 +9,9 @@ import 'package:path/path.dart' as p;
 import '../files/private_files.dart';
 
 /// Formats a message template containing `{0}`, `{1}`, ... placeholders.
+/// Largest redirect body read before the connection is dropped.
+const _maxRedirectBody = 64 * 1024;
+
 typedef NetMessageFormatter = String Function(String template, List<Object?> values);
 
 String _defaultFormatMessage(String template, List<Object?> values) =>
@@ -100,6 +103,7 @@ final class IoFetcher implements Fetcher {
     if (initialUri.scheme != 'https') {
       throw FetchError(_format('Only https is fetched: {0}', [initialUri.host]));
     }
+    _checkAddress(initialUri, 'invalid address');
 
     HttpClientRequest? activeRequest;
     StreamSubscription<List<int>>? activeSub;
@@ -134,33 +138,49 @@ final class IoFetcher implements Fetcher {
         request.followRedirects = false;
         activeHeaders.forEach(request.headers.set);
         if (etag != null && redirects == 0) {
-          request.headers.set(HttpHeaders.ifNoneMatchHeader, etag);
+          try {
+            request.headers.set(HttpHeaders.ifNoneMatchHeader, etag);
+          } on FormatException {
+            // a damaged cached ETag only costs a full answer
+          }
         }
         final response = await request.close();
 
         if (response.isRedirect) {
           final location = response.headers.value(HttpHeaders.locationHeader);
-          await response.drain<void>();
+          // every check before the body is read: a refused redirect never downloads its body
+          Never refuse(String message) {
+            request.abort();
+            throw FetchError(message, status: response.statusCode);
+          }
+
           if (location == null || location.isEmpty) {
-            throw FetchError(
-              _format('{0}: redirect without Location header.', [currentUri.host]),
-              status: response.statusCode,
-            );
+            refuse(_format('{0}: redirect without Location header.', [currentUri.host]));
           }
           if (redirects == maxRedirects) {
-            throw FetchError(_format('Too many redirects from {0}.', [currentUri.host]), status: response.statusCode);
+            refuse(_format('Too many redirects from {0}.', [currentUri.host]));
           }
-          final Uri nextUri;
+          Uri? resolved;
           try {
-            nextUri = currentUri.resolve(location);
+            resolved = currentUri.resolve(location);
           } on FormatException {
-            throw FetchError(
-              _format('{0} cannot be reached: {1}', [currentUri.host, 'invalid redirect address']),
-              status: response.statusCode,
-            );
+            resolved = null;
           }
+          if (resolved == null || !_validAddress(resolved)) {
+            refuse(_format('{0} cannot be reached: {1}', [currentUri.host, 'invalid redirect address']));
+          }
+          final nextUri = resolved;
           if (nextUri.scheme != 'https') {
-            throw FetchError(_format('Only https is fetched: {0}', [nextUri.host]));
+            refuse(_format('Only https is fetched: {0}', [nextUri.host]));
+          }
+          // a redirect's own body: at most 64 KiB is read, then the connection is dropped
+          var drained = 0;
+          await for (final chunk in response) {
+            drained += chunk.length;
+            if (drained > _maxRedirectBody) {
+              request.abort();
+              break;
+            }
           }
           if (nextUri.host.toLowerCase() != currentUri.host.toLowerCase() || nextUri.port != currentUri.port) {
             activeHeaders.removeWhere((k, _) => _isSensitiveHeader(k));
@@ -224,10 +244,25 @@ final class IoFetcher implements Fetcher {
       throw FetchError(_format('{0} did not answer in time.', [initialUri.host]));
     } on SocketException catch (e) {
       throw FetchError(_format('{0} cannot be reached: {1}', [initialUri.host, e.osError?.message ?? e.message]));
-    } on HandshakeException {
+    } on TlsException {
+      // HandshakeException, CertificateException
       throw FetchError(_format('The secure connection to {0} failed.', [initialUri.host]));
     } on HttpException catch (e) {
       throw FetchError('${initialUri.host}: ${e.message}');
+    } on FormatException {
+      throw FetchError(_format('{0} cannot be reached: {1}', [initialUri.host, 'invalid address']));
+    } on ArgumentError {
+      // dart:io refusing an address (no host, bad port) or a header value
+      throw FetchError(_format('{0} cannot be reached: {1}', [initialUri.host, 'invalid address']));
+    }
+  }
+
+  /// A host and a port `dart:io` can connect to (`https://`, `https:///x` and `:99999` are not).
+  static bool _validAddress(Uri uri) => uri.host.isNotEmpty && uri.port > 0 && uri.port <= 65535;
+
+  void _checkAddress(Uri uri, String why) {
+    if (!_validAddress(uri)) {
+      throw FetchError(_format('{0} cannot be reached: {1}', [uri.host.isEmpty ? uri.toString() : uri.host, why]));
     }
   }
 
@@ -280,7 +315,9 @@ final class EtagCache {
 
   ({String etag, String body, String? next})? read(String url) {
     try {
-      final data = jsonDecode(readRegularNoFollow(_file(url), maxBytes: maxBytes, requireOwner: true));
+      final bytes = readOwnFile(_file(url), maxBytes: maxBytes).bytes; // own, one link, not group/other-writable
+      if (bytes == null) return null;
+      final data = jsonDecode(utf8.decode(bytes, allowMalformed: true));
       if (data is Map && data['etag'] is String && data['body'] is String) {
         return (etag: data['etag'] as String, body: data['body'] as String, next: data['next'] as String?);
       }
@@ -292,7 +329,14 @@ final class EtagCache {
 
   void write(String url, String etag, String body, [String? next]) {
     try {
-      atomicPrivateWrite(_file(url), jsonEncode({'etag': etag, 'body': body, 'next': next}), privateFolder: true);
+      // through the pinned private folder (as shared_ai and windows.json)
+      final dir = PrivateFolder.open(folder);
+      try {
+        dir.restrictToOwner();
+        dir.replace(p.basename(_file(url)), utf8.encode(jsonEncode({'etag': etag, 'body': body, 'next': next})));
+      } finally {
+        dir.close();
+      }
     } on Object {
       // a cache that cannot be written only costs a full answer next time
     }

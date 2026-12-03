@@ -202,6 +202,61 @@ void main() {
     });
   });
 
+  group('v0.3.2 round 2: bad addresses and redirect bodies', () {
+    late SecurityContext tls;
+    setUp(() => tls = _makeSelfSignedContext(tmp));
+
+    test('no host or a bad port is a FetchError, never an ArgumentError', () async {
+      final fetcher = IoFetcher();
+      addTearDown(fetcher.close);
+      for (final url in ['https://', 'https:///path', 'https://example.com:99999/']) {
+        await expectLater(fetcher.get(url), throwsA(isA<FetchError>()), reason: url);
+      }
+    });
+
+    test('a redirect to no host is refused without reading its endless body; a bad etag is ignored', () async {
+      final server = await HttpServer.bindSecure(InternetAddress.loopbackIPv4, 0, tls);
+      addTearDown(() => server.close(force: true));
+      server.listen((req) async {
+        if (req.uri.path == '/nohost') {
+          req.response.statusCode = HttpStatus.found;
+          req.response.headers.set(HttpHeaders.locationHeader, 'https:///path');
+          req.response.bufferOutput = false;
+          try {
+            for (var i = 0; i < 400; i++) {
+              req.response.add(List.filled(64 * 1024, 120));
+              await req.response.flush();
+            }
+            await req.response.close();
+          } on Object {
+            // the client dropped the connection
+          }
+        } else {
+          req.response.write('ok');
+          await req.response.close();
+        }
+      });
+      final fetcher = _loopbackFetcher(timeout: const Duration(seconds: 10));
+      addTearDown(fetcher.close);
+      final clock = Stopwatch()..start();
+      await expectLater(
+        fetcher.get('https://127.0.0.1:${server.port}/nohost'),
+        throwsA(isA<FetchError>().having((e) => e.message, 'message', contains('invalid redirect address'))),
+      );
+      expect(clock.elapsed, lessThan(const Duration(seconds: 5)));
+      expect((await fetcher.get('https://127.0.0.1:${server.port}/x', etag: 'bad\netag')).body, 'ok');
+    });
+  });
+
+  test('EtagCache: a cache file writable by others is not used', () async {
+    final cache = EtagCache(p.join(tmp.path, 'cache2'));
+    cache.write('https://api.example/x', '"e"', 'body');
+    expect(cache.read('https://api.example/x')?.body, 'body');
+    final file = Directory(p.join(tmp.path, 'cache2')).listSync().whereType<File>().single;
+    Process.runSync('chmod', ['0666', file.path]);
+    expect(cache.read('https://api.example/x'), isNull);
+  });
+
   test('EtagCache stores entries privately and Net serves 304 from cache', () async {
     final cacheDir = p.join(tmp.path, 'cache');
     final f = _EtagFetcher();
