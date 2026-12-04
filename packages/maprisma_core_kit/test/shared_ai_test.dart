@@ -34,7 +34,7 @@ void main() {
   });
 
   test('resolveSharedHelper: a chosen helper that is not ready is never replaced (0.3.2)', () {
-    // a chosen local model that is down never hands the question to a signed-in cloud agent
+    // a chosen Ollama model that is down never hands the question to a signed-in cloud agent
     expect(resolveSharedHelper('ollama:llama3.2', ['claude', 'codex']), isNull);
     expect(resolveSharedHelper('missing', ['claude', 'codex']), isNull);
     expect(resolveSharedHelper('codex', []), isNull);
