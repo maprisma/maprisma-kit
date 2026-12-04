@@ -100,7 +100,9 @@ void main() {
 
     List<String> argvOf(String id) =>
         catalogAskArgv(shippedHelpersCatalog.helpers.firstWhere((h) => h.id == id), '/x/$id', 'Q');
-    expect(argvOf('agy'), ['/x/agy', '--output-format', 'text', '--mode=plan', '--sandbox', '-p']);
+    expect(argvOf('agy'), [
+      '/x/agy', '--input-format', 'stream-json', '--output-format', 'stream-json', '--mode=plan', '--sandbox',
+    ]);
     expect(argvOf('cursor-agent'), ['/x/cursor-agent', '-p', '--mode', 'ask', '--sandbox', 'enabled', '--output-format', 'text']);
     expect(argvOf('copilot'), [
       '/x/copilot', '-s', '--no-ask-user', '--deny-tool=shell', '--deny-tool=write', '--deny-tool=url', '--deny-tool=memory',
@@ -114,6 +116,36 @@ void main() {
     ]);
     expect(argvOf('hermes'), ['/x/hermes', 'chat', '--query-file', '-', '--oneshot', '-t', 'todo', '--ignore-rules']);
     expect(argvOf('codex').last, '-');
+  });
+
+  test('agy (stream-json) gets one NDJSON user message and answers with a result event', () {
+    final agy = shippedHelpersCatalog.helpers.firstWhere((h) => h.id == 'agy');
+    expect(catalogAskFormat(agy), 'stream-json');
+    final data = utf8.decode(catalogAskStdin('Say "hi"\nplease', helper: agy));
+    expect(data.endsWith('\n'), isTrue);
+    expect('\n'.allMatches(data).length, 1);
+    expect(jsonDecode(data), {
+      'event': 'user',
+      'message': {
+        'role': 'user',
+        'content': [
+          {'type': 'text', 'text': 'Say "hi"\nplease'},
+        ],
+      },
+    });
+    const out = '{"event":"init","conversation_id":"c","init":{"cwd":"/tmp"}}\n'
+        '{"event":"step_update","step_update":{"state":"ACTIVE","text_delta":"NDJSON_OK"}}\n'
+        '{"event":"result","result":{"status":"SUCCESS","response":"NDJSON_OK\\n","num_turns":1}}\n';
+    expect(catalogAskAnswer(agy, out), 'NDJSON_OK\n');
+    expect(
+      () => catalogAskAnswer(agy, '{"event":"result","result":{"status":"ERROR","error":"not signed in"}}'),
+      throwsA(isA<StateError>().having((e) => e.message, 'message', 'not signed in')),
+    );
+    expect(() => catalogAskAnswer(agy, 'flag needs an argument: -p'), throwsFormatException);
+    final claude = shippedHelpersCatalog.helpers.firstWhere((h) => h.id == 'claude');
+    expect(catalogAskFormat(claude), 'text');
+    expect(utf8.decode(catalogAskStdin('Q', helper: claude)), 'Q');
+    expect(catalogAskAnswer(claude, 'plain answer'), 'plain answer');
   });
 
   test('catalogAskArgv refuses a helper that would put the prompt in argv', () {

@@ -146,5 +146,56 @@ List<String> catalogAskArgv(CatalogHelper h, String program, [String? prompt]) {
   return [program, ...h.argv.skip(1)];
 }
 
-/// The bytes a catalog helper gets on stdin for [prompt] (UTF-8, NULs dropped).
-List<int> catalogAskStdin(String prompt) => utf8.encode(prompt.replaceAll('\x00', ''));
+/// How a catalog helper reads its prompt and writes its answer, from its own argv: `stream-json`
+/// when it asks for `--input-format stream-json` (agy: its `-p` needs the prompt as an argument, so
+/// it reads stdin only as one NDJSON user message and answers with a final `result` event), else
+/// `text` (the prompt as plain text on stdin, the answer as plain text on stdout).
+String catalogAskFormat(CatalogHelper h) {
+  final i = h.argv.indexOf('--input-format');
+  return i >= 0 && i + 1 < h.argv.length && h.argv[i + 1] == 'stream-json' ? 'stream-json' : 'text';
+}
+
+/// The bytes a catalog helper gets on stdin for [prompt] (UTF-8, NULs dropped). Pass [helper]:
+/// a `stream-json` helper (agy) gets one NDJSON user message instead of plain text.
+List<int> catalogAskStdin(String prompt, {CatalogHelper? helper}) {
+  final clean = prompt.replaceAll('\x00', '');
+  if (helper != null && catalogAskFormat(helper) == 'stream-json') {
+    final message = {
+      'event': 'user',
+      'message': {
+        'role': 'user',
+        'content': [
+          {'type': 'text', 'text': clean},
+        ],
+      },
+    };
+    return utf8.encode('${jsonEncode(message)}\n');
+  }
+  return utf8.encode(clean);
+}
+
+/// The answer in what a catalog helper printed: plain text as it is, or a `stream-json` helper's
+/// final `result` event's `response`. Throws [FormatException] when a `stream-json` helper printed
+/// no result, and [StateError] with its error message when its result is not `SUCCESS`.
+String catalogAskAnswer(CatalogHelper h, String stdout) {
+  if (catalogAskFormat(h) != 'stream-json') return stdout;
+  for (final line in stdout.split('\n').reversed) {
+    Object? event;
+    try {
+      event = jsonDecode(line);
+    } on FormatException {
+      continue;
+    }
+    if (event is! Map || event['event'] != 'result') continue;
+    final result = event['result'];
+    if (result is! Map) throw const FormatException('no answer');
+    if (result['status'] != 'SUCCESS') {
+      final error = result['error'] ?? result['status'] ?? 'failed';
+      final text = '$error';
+      throw StateError(text.length > 200 ? text.substring(0, 200) : text);
+    }
+    final response = result['response'];
+    return response is String ? response : '';
+  }
+  throw const FormatException('no answer');
+}

@@ -72,11 +72,12 @@ const shippedHelpersJson = r'''{
       "ask": {
         "argv": [
           "agy",
+          "--input-format",
+          "stream-json",
           "--output-format",
-          "text",
+          "stream-json",
           "--mode=plan",
-          "--sandbox",
-          "-p"
+          "--sandbox"
         ],
         "stdin": true
       },
