@@ -11,14 +11,14 @@ String _catalogText(int version, List<Object?> helpers) => jsonEncode({'version'
 Map<String, Object?> _entry(
   String id, {
   List<Object?>? argv,
-  bool stdin = false,
+  bool stdin = true,
   bool verified = false,
   Object? ask = const {},
 }) => {
   'id': id,
   'name': id.toUpperCase(),
   'command': id,
-  'ask': ask == null ? null : {'argv': argv ?? [id, '-p', '{prompt}'], 'stdin': stdin},
+  'ask': ask == null ? null : {'argv': argv ?? [id, '-p'], 'stdin': stdin},
   'verified': verified,
 };
 
@@ -39,7 +39,7 @@ void main() {
 
   test('shippedHelpersCatalog parses cleanly with Claude Code and Codex first', () {
     final c = shippedHelpersCatalog;
-    expect(c.version, greaterThanOrEqualTo(2));
+    expect(c.version, greaterThanOrEqualTo(4));
     final ids = [for (final h in c.helpers) h.id];
     expect(ids.take(2), ['claude', 'codex']);
     expect(ids, isNot(contains('gemini')));
@@ -51,11 +51,14 @@ void main() {
       _entry('good', verified: true),
       _entry('noask', ask: null),
       _entry('../evil'),
-      {'id': 'path', 'command': '/bin/sh', 'ask': {'argv': ['/bin/sh', '{prompt}']}},
-      _entry('noprompt', argv: ['noprompt', '-p']),
-      _entry('nul', argv: ['nul', 'a\x00b', '{prompt}']),
-      _entry('piped', argv: ['piped', '-'], stdin: true),
-      {'id': 'good', 'command': 'again', 'ask': {'argv': ['again', '{prompt}']}},
+      {'id': 'path', 'command': '/bin/sh', 'ask': {'argv': ['/bin/sh'], 'stdin': true}},
+      _entry('argvprompt', argv: ['argvprompt', '-p', '{prompt}'], stdin: false),
+      _entry('both', argv: ['both', '-p', '{prompt}']),
+      _entry('inside', argv: ['inside', '--q={prompt}']),
+      _entry('nostdin', argv: ['nostdin', '-p'], stdin: false),
+      _entry('nul', argv: ['nul', 'a\x00b']),
+      _entry('piped', argv: ['piped', '-']),
+      {'id': 'good', 'command': 'again', 'ask': {'argv': ['again'], 'stdin': true}},
     ]))!;
     expect(c.version, 3);
     expect([for (final h in c.helpers) h.id], ['good', 'piped']);
@@ -78,14 +81,48 @@ void main() {
     expect(helpersCatalog().helpers.first.id, 'claude');
   });
 
-  test('catalogAskArgv escapes leading dashes, strips NULs, and handles stdin helpers', () {
-    final c = parseHelpersCatalog(_catalogText(1, [
-      _entry('a', argv: ['a', '-p', '{prompt}', '--x', 'y']),
-      _entry('s', argv: ['s', '-p', '{prompt}', '-'], stdin: true),
-    ]))!.helpers;
-    expect(catalogAskArgv(c[0], '/bin/a', '--help'), ['/bin/a', '-p', ' --help', '--x', 'y']);
-    expect(catalogAskArgv(c[0], '/bin/a', 'a\x00b'), ['/bin/a', '-p', 'ab', '--x', 'y']);
-    expect(catalogAskArgv(c[1], '/bin/s', 'hi'), ['/bin/s', '-p', '-']);
+  test('every shipped helper gets the prompt on stdin, never in argv', () {
+    const secret = '--secret-favorite-nickname\x00 my private question';
+    for (final h in shippedHelpersCatalog.helpers) {
+      expect(h.stdin, isTrue, reason: h.id);
+      expect(h.argv.any((a) => a.contains(helperPrompt)), isFalse, reason: h.id);
+      final argv = catalogAskArgv(h, '/x/${h.id}', secret);
+      expect(argv.first, '/x/${h.id}', reason: h.id);
+      for (final a in argv) {
+        expect(a, isNot(contains('secret-favorite-nickname')), reason: h.id);
+        expect(a, isNot(contains('my private question')), reason: h.id);
+      }
+      expect(argv.fold<int>(0, (n, a) => n + a.length), lessThan(256), reason: h.id);
+    }
+    expect(utf8.decode(catalogAskStdin(secret)), '--secret-favorite-nickname my private question');
+    final big = 'y' * (argvPromptMax + 1);
+    expect(catalogAskStdin(big).length, argvPromptMax + 1);
+
+    List<String> argvOf(String id) =>
+        catalogAskArgv(shippedHelpersCatalog.helpers.firstWhere((h) => h.id == id), '/x/$id', 'Q');
+    expect(argvOf('agy'), ['/x/agy', '--output-format', 'text', '--mode=plan', '--sandbox', '-p']);
+    expect(argvOf('cursor-agent'), ['/x/cursor-agent', '-p', '--mode', 'ask', '--sandbox', 'enabled', '--output-format', 'text']);
+    expect(argvOf('copilot'), [
+      '/x/copilot', '-s', '--no-ask-user', '--deny-tool=shell', '--deny-tool=write', '--deny-tool=url', '--deny-tool=memory',
+    ]);
+    expect(argvOf('grok'), [
+      '/x/grok', '--no-auto-update', '-p', '--output-format', 'plain', '--permission-mode', 'dontAsk', '--sandbox', 'read-only',
+    ]);
+    expect(argvOf('omp'), ['/x/omp', '-p', '--no-tools', '--no-extensions']);
+    expect(argvOf('openclaw'), [
+      '/x/openclaw', 'agent', 'exec', '--config-override', '{"tools":{"deny":["*"]}}', '--message-file', '-',
+    ]);
+    expect(argvOf('hermes'), ['/x/hermes', 'chat', '--query-file', '-', '--oneshot', '-t', 'todo', '--ignore-rules']);
+    expect(argvOf('codex').last, '-');
+  });
+
+  test('catalogAskArgv refuses a helper that would put the prompt in argv', () {
+    const noStdin = (id: 'bad1', name: 'Bad', command: 'bad', argv: ['bad', '-p'], stdin: false, verified: false);
+    const placeholder = (id: 'bad2', name: 'Bad', command: 'bad', argv: ['bad', '-p', '{prompt}'], stdin: true, verified: false);
+    const inside = (id: 'bad3', name: 'Bad', command: 'bad', argv: ['bad', '--q={prompt}'], stdin: true, verified: false);
+    for (final h in [noStdin, placeholder, inside]) {
+      expect(() => catalogAskArgv(h, '/x/bad', 'Q'), throwsArgumentError, reason: h.id);
+    }
   });
 
   test('findHelperCommand checks PATH, ~/.local/bin, ~/.npm-global/bin, and mise shims', () async {

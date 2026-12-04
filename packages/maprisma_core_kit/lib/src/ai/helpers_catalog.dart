@@ -16,13 +16,15 @@ const systemHelpersPath = '/usr/lib/maprisma/data/helpers.json';
 const helpersCatalogMax = 1024 * 1024;
 
 /// Longest prompt one argv element may carry (Linux `MAX_ARG_STRLEN`, 32 pages minus NUL).
+/// Kept for compatibility: since 0.3.4 a catalog ask never carries the prompt in argv.
 const argvPromptMax = 128 * 1024 - 1;
 
 /// Where Maprisma's installed catalog is read from (overridable in tests).
 var systemHelpersCatalog = systemHelpersPath;
 
-/// One catalog entry with a one-shot `ask` definition: [argv] starts with [command]
-/// and carries `{prompt}` unless [stdin] is `true`.
+/// One catalog entry with a one-shot `ask` definition: [argv] starts with [command] and never
+/// carries `{prompt}`; [stdin] is always `true` (the prompt goes on the helper's stdin, never into
+/// process arguments, which other local users can read in `/proc`).
 typedef CatalogHelper = ({String id, String name, String command, List<String> argv, bool stdin, bool verified});
 typedef HelpersCatalog = ({int version, List<CatalogHelper> helpers});
 
@@ -41,7 +43,7 @@ CatalogHelper? _entry(Object? h) {
   final argv = [for (final a in raw) a as String];
   final stdin = ask['stdin'] == true;
   if (argv.first != command) return null;
-  if (!stdin && !argv.skip(1).any((a) => a.contains(helperPrompt))) return null;
+  if (!stdin || argv.any((a) => a.contains(helperPrompt))) return null; // prompt only on stdin
   final rawName = h['name'];
   var name = rawName is String ? rawName.replaceAll(RegExp(r'[\x00-\x1f\x7f]'), '').trim() : '';
   if (name.isEmpty) name = id;
@@ -132,15 +134,17 @@ Future<String?> findHelperCommand(String command, String home, Map<String, Strin
   return out != null && out.isNotEmpty && p.isAbsolute(out) && _isProgram(out) ? out : null;
 }
 
-/// Builds the argv list for running a catalog helper's one-shot ask (never via a shell;
-/// strips NULs, prefixes lone `-...` prompts with a space so they cannot be parsed as options,
-/// and removes `{prompt}` elements when `h.stdin` is `true`).
-List<String> catalogAskArgv(CatalogHelper h, String program, String prompt) {
-  final clean = prompt.replaceAll('\x00', '');
-  final lone = clean.startsWith('-') ? ' $clean' : clean;
-  return [
-    program,
-    for (final a in h.argv.skip(1))
-      if (!(h.stdin && a.contains(helperPrompt))) a == helperPrompt ? lone : a.replaceAll(helperPrompt, clean),
-  ];
+/// Builds the argv list for running a catalog helper's one-shot ask (never via a shell).
+/// Prompt content is never placed in argv: send [catalogAskStdin] of it on the helper's stdin.
+/// Throws [ArgumentError] for a helper that does not read its prompt from stdin or whose argv
+/// carries `{prompt}` (a hand-built [CatalogHelper] that bypassed [parseHelpersCatalog]).
+/// [prompt] is ignored (kept so existing callers compile).
+List<String> catalogAskArgv(CatalogHelper h, String program, [String? prompt]) {
+  if (!h.stdin || h.argv.any((a) => a.contains(helperPrompt))) {
+    throw ArgumentError.value(h.id, 'h', 'helper must read the prompt from stdin');
+  }
+  return [program, ...h.argv.skip(1)];
 }
+
+/// The bytes a catalog helper gets on stdin for [prompt] (UTF-8, NULs dropped).
+List<int> catalogAskStdin(String prompt) => utf8.encode(prompt.replaceAll('\x00', ''));

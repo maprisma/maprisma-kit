@@ -1,7 +1,7 @@
 name: maprisma_ui
 description: Shared Flutter desktop UI primitives for the Maprisma Linux app family (window style, window controls, COSMIC settings layout, controls, dictation mic button).
 publish_to: none
-version: 0.3.3
+version: 0.3.4
 
 environment:
   sdk: '>=3.8.0 <4.0.0'

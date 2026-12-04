@@ -1,6 +1,6 @@
 // Shipped Maprisma AI helpers catalog snapshot (mirrors /usr/lib/maprisma/data/helpers.json).
 const shippedHelpersJson = r'''{
-  "version": 2,
+  "version": 4,
   "helpers": [
     {
       "id": "claude",
@@ -13,10 +13,9 @@ const shippedHelpersJson = r'''{
           "--tools",
           "",
           "--strict-mcp-config",
-          "--no-session-persistence",
-          "{prompt}"
+          "--no-session-persistence"
         ],
-        "stdin": false
+        "stdin": true
       },
       "task": {
         "argv": [
@@ -40,9 +39,9 @@ const shippedHelpersJson = r'''{
           "--ephemeral",
           "--color",
           "never",
-          "{prompt}"
+          "-"
         ],
-        "stdin": false
+        "stdin": true
       },
       "task": {
         "argv": [
@@ -73,14 +72,13 @@ const shippedHelpersJson = r'''{
       "ask": {
         "argv": [
           "agy",
-          "-p",
-          "{prompt}",
           "--output-format",
           "text",
           "--mode=plan",
-          "--sandbox"
+          "--sandbox",
+          "-p"
         ],
-        "stdin": false
+        "stdin": true
       },
       "task": {
         "argv": [
@@ -118,10 +116,9 @@ const shippedHelpersJson = r'''{
           "--sandbox",
           "enabled",
           "--output-format",
-          "text",
-          "{prompt}"
+          "text"
         ],
-        "stdin": false
+        "stdin": true
       },
       "task": {
         "argv": [
@@ -138,8 +135,6 @@ const shippedHelpersJson = r'''{
       "ask": {
         "argv": [
           "copilot",
-          "-p",
-          "{prompt}",
           "-s",
           "--no-ask-user",
           "--deny-tool=shell",
@@ -147,7 +142,7 @@ const shippedHelpersJson = r'''{
           "--deny-tool=url",
           "--deny-tool=memory"
         ],
-        "stdin": false
+        "stdin": true
       },
       "task": {
         "argv": [
@@ -183,7 +178,6 @@ const shippedHelpersJson = r'''{
           "grok",
           "--no-auto-update",
           "-p",
-          "{prompt}",
           "--output-format",
           "plain",
           "--permission-mode",
@@ -191,7 +185,7 @@ const shippedHelpersJson = r'''{
           "--sandbox",
           "read-only"
         ],
-        "stdin": false
+        "stdin": true
       },
       "task": null,
       "verified": false
@@ -203,13 +197,15 @@ const shippedHelpersJson = r'''{
       "ask": {
         "argv": [
           "hermes",
+          "chat",
+          "--query-file",
+          "-",
+          "--oneshot",
           "-t",
           "todo",
-          "--ignore-rules",
-          "-z",
-          "{prompt}"
+          "--ignore-rules"
         ],
-        "stdin": false
+        "stdin": true
       },
       "task": {
         "argv": [
@@ -230,10 +226,9 @@ const shippedHelpersJson = r'''{
           "omp",
           "-p",
           "--no-tools",
-          "--no-extensions",
-          "{prompt}"
+          "--no-extensions"
         ],
-        "stdin": false
+        "stdin": true
       },
       "task": {
         "argv": [
@@ -254,9 +249,10 @@ const shippedHelpersJson = r'''{
           "exec",
           "--config-override",
           "{\"tools\":{\"deny\":[\"*\"]}}",
-          "{prompt}"
+          "--message-file",
+          "-"
         ],
-        "stdin": false
+        "stdin": true
       },
       "task": {
         "argv": [
@@ -277,10 +273,9 @@ const shippedHelpersJson = r'''{
           "pi",
           "-p",
           "--no-tools",
-          "--no-approve",
-          "{prompt}"
+          "--no-approve"
         ],
-        "stdin": false
+        "stdin": true
       },
       "task": {
         "argv": [
