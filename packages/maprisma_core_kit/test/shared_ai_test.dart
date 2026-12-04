@@ -39,14 +39,55 @@ void main() {
     expect(resolveSharedHelper('missing', ['claude', 'codex']), isNull);
     expect(resolveSharedHelper('codex', []), isNull);
     expect(resolveSharedHelper('ollama:llama3.2', ['claude', 'ollama:llama3.2']), 'ollama:llama3.2');
-    // automatic: local model servers first, else the first ready helper
+    // automatic: local model servers first (llama-server / LM Studio), then Ollama, agents last
     expect(resolveSharedHelper('auto', ['claude', 'pi', 'lmstudio:qwen', 'ollama:llama3.2']), 'lmstudio:qwen');
     expect(resolveSharedHelper('', ['claude', 'llama:gemma']), 'llama:gemma');
     expect(resolveSharedHelper('auto', ['claude', 'codex']), 'claude');
     // an agent is never local, also pi with a local provider
     expect(isLocalServerHelperId('pi:ollama/qwen'), isFalse);
     expect(isLocalServerHelperId('hermes'), isFalse);
-    expect(isLocalServerHelperId('ollama:qwen'), isTrue);
+  });
+
+  group('0.3.3: Ollama is never local; one order: llama-server / LM Studio, Ollama, agents', () {
+    test('only llama-server and LM Studio are local', () {
+      expect(isLocalServerHelperId('llama:gemma'), isTrue);
+      expect(isLocalServerHelperId('lmstudio:qwen'), isTrue);
+      expect(isLocalServerHelperId('ollama:qwen'), isFalse);
+      expect(isLocalServerHelperId('ollama:gpt-oss:120b-cloud'), isFalse);
+      expect(isLocalServerHelperId('claude'), isFalse);
+      expect(isOllamaServerHelperId('ollama:qwen'), isTrue);
+      expect(isOllamaServerHelperId('pi:ollama/qwen'), isFalse, reason: 'an agent, whatever its provider');
+      expect(isOllamaServerHelperId('llama:gemma'), isFalse);
+      expect(
+        [for (final id in ['llama:a', 'lmstudio:b', 'ollama:c', 'codex', 'pi:ollama/qwen']) sharedHelperTier(id)],
+        [0, 0, 1, 2, 2],
+      );
+    });
+
+    test('orderSharedHelperIds and automaticSharedOrder: tiers in order, stable within a tier', () {
+      final ids = ['ollama:b', 'llama:x', 'claude', 'ollama:a', 'lmstudio:y', 'codex', 'pi:ollama/q'];
+      expect(orderSharedHelperIds(ids), ['llama:x', 'lmstudio:y', 'ollama:b', 'ollama:a', 'claude', 'codex', 'pi:ollama/q']);
+      expect(orderSharedHelperIds(const []), isEmpty);
+      final states = [
+        {'id': 'codex', 'signed_in': true},
+        {'id': 42},
+        {'id': 'ollama:a', 'signed_in': true},
+        {'name': 'no id'},
+        {'id': 'lmstudio:y', 'signed_in': false},
+      ];
+      expect([for (final s in automaticSharedOrder(states)) s['id']], ['lmstudio:y', 'ollama:a', 'codex']);
+    });
+
+    test('Automatic: local servers, then Ollama, agents last; a chosen helper is never replaced', () {
+      expect(resolveSharedHelper('auto', ['codex', 'ollama:a', 'llama:x']), 'llama:x');
+      expect(resolveSharedHelper('auto', ['codex', 'ollama:a']), 'ollama:a');
+      expect(resolveSharedHelper('auto', ['codex', 'claude']), 'codex');
+      // a chosen llama-server that is down is not replaced by Ollama or an agent
+      expect(resolveSharedHelper('llama:x', ['ollama:a', 'codex']), isNull);
+      // a chosen Ollama model that is down is not replaced by another Ollama model
+      expect(resolveSharedHelper('ollama:a', ['ollama:b']), isNull);
+      expect(resolveSharedHelper('ollama:a', ['claude', 'ollama:a']), 'ollama:a');
+    });
   });
 
   test('helper ids up to the longest an app offers (pi:<provider>/<model>, 260 characters)', () {

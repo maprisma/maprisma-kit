@@ -123,20 +123,65 @@ void writeSharedHelper(String path, String helper) {
   }
 }
 
-/// Whether [id] is a local model server an app talks to itself over loopback (llama-server,
-/// Ollama, LM Studio: `llama:` / `ollama:` / `lmstudio:`). An AI agent is never local, whatever
-/// model it is set up with (pi or Hermes can switch to an online model under the same id).
-bool isLocalServerHelperId(String id) =>
-    id.startsWith('llama:') || id.startsWith('ollama:') || id.startsWith('lmstudio:');
+// --- local, Ollama, agents: one order for every place that lists or picks a helper ----------
+//
+// "Local" ("runs on this PC", "never leaves this computer") is decided by the helper id alone:
+// only llama-server (`llama:`) and LM Studio (`lmstudio:`), which an app talks to itself over
+// loopback and which run every model on this PC. Ollama (`ollama:`) is not local (0.3.3): its
+// daemon can forward a question to a cloud model (`*-cloud` models, `remote_host` /
+// `remote_model`), and its /api/chat takes a bare model name with no local-only switch, so no
+// check before the send can hold for the send itself. An AI agent (Claude Code, Codex, pi,
+// Hermes, …) is never local, whatever model it is set up with (it can switch to an online model
+// under the same id).
+//
+// Every list, shown helper, Automatic choice and sender's pick uses one order
+// ([sharedHelperTier]): llama-server / LM Studio first, then Ollama, AI agents last (Automatic
+// stays local first as before 0.3.3; only Ollama's "local" status changed). A chosen helper that
+// is not ready is an error, never a fallback; a model server is asked once (no retry, no weaker
+// resend) and never started by an app for a question (down: "Ollama is not running").
+//
+// The names carry "Shared"/"Server" so they never clash with an app's own helpers of the same
+// meaning (Maprisma Chords keeps its own `helperTier`, `automaticOrder`, `isOllamaHelperId`).
 
-/// Resolves [choice] against the [ready] helper ids (in the app's preference order).
+/// Whether [id] is a local model server: llama-server (`llama:`) or LM Studio (`lmstudio:`),
+/// talked to over loopback. Never an `ollama:` id ([isOllamaServerHelperId]; it can forward to a
+/// cloud model) and never an AI agent. Only these may be called "local" / "stays on this PC" or
+/// pass a privacy gate that allows local helpers only.
+bool isLocalServerHelperId(String id) => id.startsWith('llama:') || id.startsWith('lmstudio:');
+
+/// Whether [id] is an Ollama model (`ollama:<model>`): a model server of its own tier
+/// ([sharedHelperTier] 1), never local ([isLocalServerHelperId]).
+bool isOllamaServerHelperId(String id) => id.startsWith('ollama:');
+
+/// A helper's place in Automatic's order, by the id alone: 0 a local model server (llama-server /
+/// LM Studio), 1 Ollama, 2 an AI agent.
+int sharedHelperTier(String id) => isLocalServerHelperId(id) ? 0 : (isOllamaServerHelperId(id) ? 1 : 2);
+
+/// [ids] in Automatic's order ([sharedHelperTier]: llama-server / LM Studio, then Ollama, AI
+/// agents last), stable within a tier (the app's own order, e.g. the catalog's).
+List<String> orderSharedHelperIds(Iterable<String> ids) => [
+  for (var tier = 0; tier < 3; tier++)
+    for (final id in ids)
+      if (sharedHelperTier(id) == tier) id,
+];
+
+/// The helper states (maps with a String `id`, e.g. `{'id': 'claude', 'signed_in': true}`) in
+/// Automatic's order, like [orderSharedHelperIds]; states without a String `id` are left out.
+/// Lists, the shown helper and the pick at the send all go through this order, so they agree.
+List<Map<String, dynamic>> automaticSharedOrder(Iterable<Map<String, dynamic>> states) => [
+  for (var tier = 0; tier < 3; tier++)
+    for (final s in states)
+      if (s['id'] case final String id when sharedHelperTier(id) == tier) s,
+];
+
+/// Resolves [choice] against the [ready] helper ids.
 ///
 /// A chosen helper (not `"auto"`) is used only while it is ready: otherwise `null` (the app says
-/// it is not available), never another helper, so a chosen local model that is down never hands
-/// the question to a signed-in cloud agent. `"auto"` (or an empty choice) picks the first ready
-/// local model server ([isLocalServerHelperId]), else the first ready helper; `null` when none
-/// is ready.
+/// it is not available), never another helper, so a chosen model that is down never hands the
+/// question to Ollama or a signed-in cloud agent. `"auto"` (or an empty choice) picks the first
+/// ready helper in Automatic's order ([orderSharedHelperIds]: llama-server / LM Studio, else
+/// Ollama, else an AI agent), whatever order [ready] came in; `null` when none is ready.
 String? resolveSharedHelper(String choice, List<String> ready) {
   if (choice.isNotEmpty && choice != sharedHelperAuto) return ready.contains(choice) ? choice : null;
-  return ready.where(isLocalServerHelperId).firstOrNull ?? ready.firstOrNull;
+  return orderSharedHelperIds(ready).firstOrNull;
 }
