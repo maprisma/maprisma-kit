@@ -1,6 +1,7 @@
-// Shipped Maprisma AI helpers catalog snapshot (mirrors /usr/lib/maprisma/data/helpers.json).
+// Shipped Maprisma AI helpers catalog snapshot (mirrors /usr/lib/maprisma/data/helpers.json, which the
+// maprisma repo generates from adapters/<command>.toml with tools/export-helpers.py).
 const shippedHelpersJson = r'''{
-  "version": 4,
+  "version": 7,
   "helpers": [
     {
       "id": "claude",
@@ -140,8 +141,10 @@ const shippedHelpersJson = r'''{
           "--no-ask-user",
           "--deny-tool=shell",
           "--deny-tool=write",
+          "--deny-tool=read",
           "--deny-tool=url",
-          "--deny-tool=memory"
+          "--deny-tool=memory",
+          "--disable-builtin-mcps"
         ],
         "stdin": true
       },

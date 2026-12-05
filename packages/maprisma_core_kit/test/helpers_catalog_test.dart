@@ -39,7 +39,9 @@ void main() {
 
   test('shippedHelpersCatalog parses cleanly with Claude Code and Codex first', () {
     final c = shippedHelpersCatalog;
-    expect(c.version, greaterThanOrEqualTo(4));
+    // 7: an installed helpers.json of Maprisma 2.2.5 or older (version 6, Copilot without
+    // --deny-tool=read / --disable-builtin-mcps) is not picked over the shipped catalog.
+    expect(c.version, greaterThanOrEqualTo(7));
     final ids = [for (final h in c.helpers) h.id];
     expect(ids.take(2), ['claude', 'codex']);
     expect(ids, isNot(contains('gemini')));
@@ -105,7 +107,8 @@ void main() {
     ]);
     expect(argvOf('cursor-agent'), ['/x/cursor-agent', '-p', '--mode', 'ask', '--sandbox', 'enabled', '--output-format', 'text']);
     expect(argvOf('copilot'), [
-      '/x/copilot', '-s', '--no-ask-user', '--deny-tool=shell', '--deny-tool=write', '--deny-tool=url', '--deny-tool=memory',
+      '/x/copilot', '-s', '--no-ask-user', '--deny-tool=shell', '--deny-tool=write', '--deny-tool=read',
+      '--deny-tool=url', '--deny-tool=memory', '--disable-builtin-mcps',
     ]);
     expect(argvOf('grok'), [
       '/x/grok', '--no-auto-update', '-p', '--output-format', 'plain', '--permission-mode', 'dontAsk', '--sandbox', 'read-only',
