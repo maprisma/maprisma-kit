@@ -1,0 +1,342 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:maprisma_core_kit/net.dart';
+import 'package:maprisma_ui/update.dart';
+
+final class _MockFetcher implements Fetcher {
+  _MockFetcher(this.replies);
+  final Map<String, Reply> replies;
+
+  @override
+  Future<Reply> get(
+    String url, {
+    Map<String, String> headers = const {},
+    int maxBytes = 8 << 20,
+    String? etag,
+  }) async {
+    return replies[url] ?? Reply(404, '');
+  }
+}
+
+void main() {
+  late Directory tmp;
+
+  setUp(() {
+    tmp = Directory.systemTemp.createTempSync('maprisma-ui-update-test-');
+  });
+
+  tearDown(() {
+    if (tmp.existsSync()) tmp.deleteSync(recursive: true);
+  });
+
+  UpdatePaths makePaths(String name) => UpdatePaths(
+    configFile: '${tmp.path}/$name/config/updates.json',
+    cacheDir: '${tmp.path}/$name/cache',
+  );
+
+  testWidgets('UpdateHeaderButton hides when ok, shows Update available with menu & Update needed when compat hit', (tester) async {
+    final fetcher = _MockFetcher({
+      defaultReleasesUrl: Reply(
+        200,
+        jsonEncode({
+          'ok': true,
+          'repos': {
+            'maprisma/launcher': {
+              'version': 'v0.6.0',
+              'releaseUrl': 'https://github.com/maprisma/launcher/releases/tag/v0.6.0',
+            },
+          },
+        }),
+      ),
+      defaultCompatFeedUrl: Reply(200, jsonEncode({'schema': 1, 'advisories': []})),
+    });
+
+    final updater = Updater(
+      UpdateApp(id: 'launcher', repo: 'maprisma/launcher', assetPrefix: 'Maprisma-Launcher', version: '0.5.8'),
+      fetcher: fetcher,
+      paths: makePaths('header1'),
+      environment: const {'XDG_CURRENT_DESKTOP': 'COSMIC'},
+      runCommand: (_, {timeout = const Duration(seconds: 2), maxBytes = 256 * 1024, okCodes = const {0}}) async => null,
+    );
+    addTearDown(updater.dispose);
+
+    var settingsOpened = false;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          appBar: AppBar(
+            actions: [
+              UpdateHeaderButton(
+                updater: updater,
+                onOpenSettings: () => settingsOpened = true,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+
+    // Initially hidden when status is unknown/no update.
+    expect(find.byKey(const ValueKey('maprisma-update-header-button')), findsNothing);
+
+    // After check finds v0.6.0, button appears with "Update available".
+    await updater.checkNow(force: true);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('maprisma-update-header-button')), findsOneWidget);
+    expect(find.text('Update available'), findsOneWidget);
+
+    // Open menu and tap "Update settings…".
+    await tester.tap(find.byKey(const ValueKey('maprisma-update-header-button')));
+    await tester.pumpAndSettle();
+    expect(find.text('Release notes'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('maprisma-update-menu-settings')));
+    await tester.pumpAndSettle();
+    expect(settingsOpened, isTrue);
+    updater.dispose();
+  });
+
+  testWidgets('UpdateHeaderButton shows Update needed when compat advisory requires fix', (tester) async {
+    final fetcher = _MockFetcher({
+      defaultReleasesUrl: Reply(200, jsonEncode({'ok': true, 'repos': {}})),
+      defaultCompatFeedUrl: Reply(
+        200,
+        jsonEncode({
+          'schema': 1,
+          'advisories': [
+            {
+              'id': 'cosmic-fix',
+              'severity': 'warning',
+              'status': 'fix_available',
+              'desktops': ['cosmic'],
+              'trigger': {'package': 'cosmic-comp', 'min_version': '1.12.0'},
+              'affected_apps': [{'id': 'launcher', 'fixed_in': '0.6.0'}],
+              'title': {'en': 'COSMIC 1.12 panel fix'},
+              'hint': {'en': 'Update to 0.6.0'},
+            },
+          ],
+        }),
+      ),
+    });
+
+    final updater = Updater(
+      UpdateApp(id: 'launcher', repo: 'maprisma/launcher', assetPrefix: 'Maprisma-Launcher', version: '0.5.8'),
+      fetcher: fetcher,
+      paths: makePaths('compat1'),
+      environment: const {'XDG_CURRENT_DESKTOP': 'COSMIC'},
+      runCommand: (argv, {timeout = const Duration(seconds: 2), maxBytes = 256 * 1024, okCodes = const {0}}) async {
+        if (argv.first.endsWith('pacman')) return 'cosmic-comp 1:1.12.0-1.1\n';
+        return '';
+      },
+      which: (cmd) => cmd == 'pacman' ? '/usr/bin/pacman' : null,
+    );
+    addTearDown(updater.dispose);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          appBar: AppBar(actions: [UpdateHeaderButton(updater: updater)]),
+        ),
+      ),
+    );
+    await updater.checkNow(force: true);
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const ValueKey('maprisma-update-header-button')), findsOneWidget);
+    expect(find.text('Update needed'), findsOneWidget);
+    updater.dispose();
+  });
+
+  testWidgets('UpdateSettingsSection lets user change schedule, toggle compat, and check now', (tester) async {
+    final fetcher = _MockFetcher({
+      defaultReleasesUrl: Reply(200, jsonEncode({'ok': true, 'repos': {}})),
+      defaultCompatFeedUrl: Reply(200, jsonEncode({'schema': 1, 'advisories': []})),
+    });
+
+    final updater = Updater(
+      UpdateApp(id: 'launcher', repo: 'maprisma/launcher', assetPrefix: 'Maprisma-Launcher', version: '0.5.8'),
+      fetcher: fetcher,
+      paths: makePaths('settings1'),
+      environment: const {'XDG_CURRENT_DESKTOP': 'COSMIC'},
+      runCommand: (_, {timeout = const Duration(seconds: 2), maxBytes = 256 * 1024, okCodes = const {0}}) async => null,
+    );
+    addTearDown(updater.dispose);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: ListView(
+            children: [UpdateSettingsSection(updater: updater)],
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const ValueKey('maprisma-update-settings-section')), findsOneWidget);
+    expect(find.text('Check for updates'), findsOneWidget);
+    expect(find.text('Desktop compatibility hints'), findsOneWidget);
+
+    // Toggle compat switch off and verify persistence.
+    await tester.tap(find.byKey(const ValueKey('maprisma-update-compat-toggle')));
+    await tester.pumpAndSettle();
+    expect((await updater.prefs()).compat, isFalse);
+
+    // Tap Check now.
+    await tester.tap(find.byKey(const ValueKey('maprisma-update-check-now')));
+    await tester.pumpAndSettle();
+    expect(updater.current.checkedAt, isNotNull);
+    updater.dispose();
+  });
+
+  testWidgets('showUpdateProgressDialog shows manual restart message instead of exiting when relaunch returns false', (tester) async {
+    final fetcher = _MockFetcher({
+      defaultReleasesUrl: Reply(
+        200,
+        jsonEncode({
+          'ok': true,
+          'repos': {
+            'maprisma/settings': {
+              'version': 'v0.6.0',
+              'releaseUrl': 'https://github.com/maprisma/settings/releases/tag/v0.6.0',
+            },
+          },
+        }),
+      ),
+      defaultCompatFeedUrl: Reply(200, jsonEncode({'schema': 1, 'advisories': []})),
+    });
+
+    var exited = false;
+    final updater = Updater(
+      UpdateApp(id: 'settings', repo: 'maprisma/settings', assetPrefix: 'Maprisma-Settings', version: '0.5.8'),
+      fetcher: fetcher,
+      paths: makePaths('manual_restart'),
+      environment: const {'XDG_CURRENT_DESKTOP': 'COSMIC'},
+      exePath: '/usr/bin/maprisma-settings',
+      customUpdate: () async {},
+      runCommand: (_, {timeout = const Duration(seconds: 2), maxBytes = 256 * 1024, okCodes = const {0}}) async => null,
+    );
+    addTearDown(updater.dispose);
+    await updater.checkNow(force: true);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Builder(
+            builder: (context) => ElevatedButton(
+              onPressed: () => showUpdateProgressDialog(
+                context,
+                updater,
+                onExit: () => exited = true,
+              ),
+              child: const Text('Start'),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    await tester.tap(find.text('Start'));
+    await tester.pumpAndSettle();
+
+    expect(exited, isFalse);
+    expect(find.text('Update complete'), findsOneWidget);
+    expect(find.text('Restart the app to finish.'), findsOneWidget);
+    expect(find.text('Close'), findsOneWidget);
+
+    await tester.tap(find.text('Close'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('maprisma-update-progress-dialog')), findsNothing);
+    updater.dispose();
+  });
+
+  testWidgets('pacmanHint uses short "How to update" label and shows full hint in SnackBar', (tester) async {
+    final fetcher = _MockFetcher({
+      defaultReleasesUrl: Reply(
+        200,
+        jsonEncode({
+          'ok': true,
+          'repos': {
+            'maprisma/theme': {
+              'version': 'v0.6.0',
+              'releaseUrl': 'https://github.com/maprisma/theme/releases/tag/v0.6.0',
+            },
+          },
+        }),
+      ),
+      defaultCompatFeedUrl: Reply(200, jsonEncode({'schema': 1, 'advisories': []})),
+    });
+
+    final updater = Updater(
+      UpdateApp(id: 'theme', repo: 'maprisma/theme', assetPrefix: 'Maprisma-Theme', version: '0.5.8'),
+      fetcher: fetcher,
+      paths: makePaths('pacman_hint'),
+      environment: const {'XDG_CURRENT_DESKTOP': 'COSMIC'},
+      exePath: '/usr/bin/maprisma-theme',
+      which: (_) => null,
+      runCommand: (_, {timeout = const Duration(seconds: 2), maxBytes = 256 * 1024, okCodes = const {0}}) async => null,
+    );
+    addTearDown(updater.dispose);
+    await updater.checkNow(force: true);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: ListView(
+            children: [UpdateSettingsSection(updater: updater)],
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('How to update'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('maprisma-update-action-now')));
+    await tester.pumpAndSettle();
+    expect(find.text('Update with your system package manager (e.g. sudo pacman -Syu).'), findsOneWidget);
+    updater.dispose();
+  });
+
+  testWidgets('UpdateSettingsSection rolls back toggle when setPrefs fails on newer schema', (tester) async {
+    final paths = makePaths('schema_rollback');
+    Directory(File(paths.configFile).parent.path).createSync(recursive: true);
+    Process.runSync('chmod', ['700', File(paths.configFile).parent.path]);
+    File(paths.configFile).writeAsStringSync('{"schema": 2}\n');
+    Process.runSync('chmod', ['600', paths.configFile]);
+
+    final updater = Updater(
+      UpdateApp(id: 'launcher', repo: 'maprisma/launcher', assetPrefix: 'Maprisma-Launcher', version: '0.5.8'),
+      fetcher: _MockFetcher({}),
+      paths: paths,
+      environment: const {'XDG_CURRENT_DESKTOP': 'COSMIC'},
+      runCommand: (_, {timeout = const Duration(seconds: 2), maxBytes = 256 * 1024, okCodes = const {0}}) async => null,
+    );
+    addTearDown(updater.dispose);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: ListView(
+            children: [UpdateSettingsSection(updater: updater)],
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Initially compat is true (default). Tapping tries to write over schema 2, fails, and rolls back to true.
+    Switch switchWidget() => tester.widget<Switch>(find.descendant(
+      of: find.byKey(const ValueKey('maprisma-update-compat-toggle')),
+      matching: find.byType(Switch),
+    ));
+    expect(switchWidget().value, isTrue);
+
+    await tester.tap(find.byKey(const ValueKey('maprisma-update-compat-toggle')));
+    await tester.pumpAndSettle();
+    expect(switchWidget().value, isTrue);
+    expect(File(paths.configFile).readAsStringSync(), '{"schema": 2}\n');
+    updater.dispose();
+  });
+}

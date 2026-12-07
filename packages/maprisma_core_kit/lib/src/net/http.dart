@@ -21,7 +21,7 @@ String _defaultFormatMessage(String template, List<Object?> values) =>
     });
 
 /// One HTTP answer: status, body (also for 304: the cached one), ETag, next page link.
-final class Reply {
+base class Reply {
   Reply(this.status, this.body, {this.etag, this.next, this.contentType = '', this.cached = false});
 
   final int status;
