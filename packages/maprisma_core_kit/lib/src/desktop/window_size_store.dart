@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
+import 'dart:typed_data';
 
 import '../files/paths.dart';
 import '../files/private_files.dart' show readRegularBytes;
@@ -224,25 +225,28 @@ bool onAMonitor(String monitorsJson, (int, int) position, (int, int) size) {
 /// `AppLifecycleStateName.values.byName(state.name)`.
 enum AppLifecycleStateName { detached, resumed, inactive, hidden, paused }
 
-/// Hyprland: remembers and restores a floating window's position via `hyprctl`.
+/// Hyprland: remembers and restores a floating window's position via Hyprland's IPC request
+/// socket (falling back to `hyprctl`).
 /// Inactive on non-Hyprland desktops, under `FLUTTER_TEST=true`, or during off-screen
 /// screenshot runs (`MAPRISMA_OFFSHOT`).
 final class WindowPlaceKeeper {
   WindowPlaceKeeper({
     required (int, int)? saved,
     required this.save,
-    this.every = const Duration(seconds: 10),
+    this.every = const Duration(seconds: 2),
     Map<String, String>? environment,
     Future<ProcessResult> Function(List<String> args)? run,
     int? processId,
     Object? Function(String)? decodeJson,
     Duration restoreDelay = const Duration(milliseconds: 50),
+    bool? useSocket,
   }) : _saved = saved,
        _env = environment ?? Platform.environment,
        _run = run ?? _hyprctl,
        _pid = processId ?? pid,
        _decode = decodeJson ?? jsonDecode,
-       _restoreDelay = restoreDelay;
+       _restoreDelay = restoreDelay,
+       _useSocket = useSocket ?? (run == null);
 
   final Future<void> Function(int x, int y) save;
   final Duration every;
@@ -251,11 +255,12 @@ final class WindowPlaceKeeper {
   final int _pid;
   final Object? Function(String) _decode;
   final Duration _restoreDelay;
+  final bool _useSocket;
   (int, int)? _saved;
   Timer? _timer;
   bool _started = false;
   bool _shown = true;
-  bool _sampling = false; // one sample at a time (a slow hyprctl or save never overlaps the next)
+  bool _sampling = false; // one sample at a time (a slow query or save never overlaps the next)
   Future<void>? _inFlightSample;
   bool _disposed = false; // nothing is saved or moved after dispose
 
@@ -263,6 +268,14 @@ final class WindowPlaceKeeper {
       _env['FLUTTER_TEST'] != 'true' && (_env['MAPRISMA_OFFSHOT'] ?? '').isEmpty && _hyprlandDesktop(_env);
 
   Future<String?> _ask(List<String> args) async {
+    if (_useSocket) {
+      final command = _hyprSocketCommand(args);
+      final socketPath = command == null ? null : _hyprSocketPath(_env);
+      if (command != null && socketPath != null) {
+        final out = await _queryHyprSocket(socketPath, command);
+        if (out != null) return out;
+      }
+    }
     try {
       final r = await _run(args).timeout(const Duration(seconds: 2));
       return r.exitCode == 0 ? r.stdout.toString() : null;
@@ -292,8 +305,10 @@ final class WindowPlaceKeeper {
     if (_shown) _startTimer();
   }
 
-  /// Cancels periodic sampling while hidden/paused/detached, samples on hide/close/inactive
-  /// transitions so the final position is saved, and restarts sampling + restores when shown again.
+  /// Cancels periodic sampling while hidden/paused/detached (doing a best-effort sample on the
+  /// transition, which keeps the last sampled place when Hyprland has already unmapped the window),
+  /// samples on inactive focus transitions while still mapped, and restarts sampling + restores
+  /// when shown again.
   void lifecycle(AppLifecycleStateName state) {
     if (!active || _disposed) return;
     final shown =
@@ -313,13 +328,15 @@ final class WindowPlaceKeeper {
     }
   }
 
-  /// Samples the current floating position immediately (e.g. before closing the window).
+  /// Samples the current floating position immediately while the window is still mapped
+  /// (e.g. before hiding or closing); keeps the last sampled place if already unmapped.
   Future<void> flush() async {
     if (!active || _disposed) return;
     await (_inFlightSample ?? sample());
   }
 
   /// Samples the current floating position and saves it when changed.
+  /// If the window is unlisted (unmapped), tiled, or fullscreen, keeps the last saved place.
   Future<void> sample() async {
     if (_sampling || _disposed) return;
     _sampling = true;
@@ -346,7 +363,7 @@ final class WindowPlaceKeeper {
     await run;
   }
 
-  /// Polls `hyprctl -j clients` until mapped (up to 3 s) and moves the window back to its saved position.
+  /// Polls Hyprland's clients list until mapped (up to 3 s) and moves the window back to its saved position.
   Future<void> restore() async {
     final place = _saved;
     if (place == null) return;
@@ -378,8 +395,102 @@ final class WindowPlaceKeeper {
   }
 }
 
-/// Largest `hyprctl` answer read (`-j clients` lists every window with its title).
+/// Largest `hyprctl` / IPC socket answer read (`-j clients` lists every window with its title).
 const _maxHyprctlBytes = 4 * 1024 * 1024;
+
+final _safeHyprSig = RegExp(r'^[A-Za-z0-9._-]+$');
+final _trailingSlashes = RegExp(r'/+$');
+
+String? _hyprSocketCommand(List<String> args) {
+  if (args.length == 2 && args[0] == '-j') {
+    final cmd = args[1];
+    if (cmd == 'clients' || cmd == 'monitors') return 'j/$cmd';
+  }
+  return null;
+}
+
+String? _hyprSocketPath(Map<String, String> env) {
+  final runtimeDir = env['XDG_RUNTIME_DIR'] ?? '';
+  final sig = env['HYPRLAND_INSTANCE_SIGNATURE'] ?? '';
+  if (runtimeDir.isEmpty || !runtimeDir.startsWith('/') || runtimeDir.contains('\x00')) return null;
+  if (sig.isEmpty || sig == '.' || sig == '..' || !_safeHyprSig.hasMatch(sig)) return null;
+  final base = runtimeDir.replaceFirst(_trailingSlashes, '');
+  if (base.isEmpty) return null;
+  final path = '$base/hypr/$sig/.socket.sock';
+  // Linux sockaddr_un.sun_path holds at most 108 bytes including the trailing NUL.
+  if (utf8.encode(path).length >= 108) return null;
+  return path;
+}
+
+/// Queries Hyprland's IPC request socket directly (bounded in bytes and time), returning `null` on
+/// any error so callers fall back to `hyprctl`.
+Future<String?> _queryHyprSocket(
+  String socketPath,
+  String command, {
+  Duration timeout = const Duration(seconds: 2),
+  int maxBytes = _maxHyprctlBytes,
+}) async {
+  Socket? socket;
+  final deadline = Stopwatch()..start();
+  Duration remaining() {
+    final left = timeout - deadline.elapsed;
+    return left.isNegative ? Duration.zero : left;
+  }
+
+  try {
+    if (FileSystemEntity.typeSync(socketPath, followLinks: false) != FileSystemEntityType.unixDomainSock) {
+      return null;
+    }
+    socket = await Socket.connect(
+      InternetAddress(socketPath, type: InternetAddressType.unix),
+      0,
+      timeout: remaining(),
+    );
+    unawaited(socket.done.catchError((_) {}));
+    socket.add(utf8.encode(command));
+    await socket.flush().timeout(remaining());
+
+    final bytes = BytesBuilder(copy: false);
+    final done = Completer<bool>();
+    late final StreamSubscription<List<int>> sub;
+    sub = socket.listen(
+      (chunk) {
+        if (bytes.length + chunk.length > maxBytes) {
+          unawaited(sub.cancel());
+          if (!done.isCompleted) done.complete(false);
+          return;
+        }
+        bytes.add(chunk);
+      },
+      onDone: () {
+        if (!done.isCompleted) done.complete(true);
+      },
+      onError: (_) {
+        if (!done.isCompleted) done.complete(false);
+      },
+      cancelOnError: true,
+    );
+
+    final ok = await done.future.timeout(
+      remaining(),
+      onTimeout: () {
+        unawaited(sub.cancel());
+        return false;
+      },
+    );
+    if (!ok || bytes.isEmpty) return null;
+    final text = utf8.decode(bytes.takeBytes(), allowMalformed: true);
+    if (command.startsWith('j/')) {
+      final trimmed = text.trimLeft();
+      if (!trimmed.startsWith('[') && !trimmed.startsWith('{')) return null;
+    }
+    return text;
+  } on Object {
+    return null;
+  } finally {
+    socket?.destroy();
+  }
+}
 
 /// `hyprctl [args]` bounded in bytes and time ([readBoundedText]: killed when a bound is hit, so
 /// a stalled `hyprctl` never piles up behind periodic sampling), as a [ProcessResult].

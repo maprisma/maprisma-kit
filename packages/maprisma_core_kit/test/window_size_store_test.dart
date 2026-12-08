@@ -61,7 +61,7 @@ void main() {
     const hyprEnv = {'XDG_CURRENT_DESKTOP': 'Hyprland'};
     const monitorsJson = '[{"x": 0, "y": 0, "width": 1920, "height": 1080, "scale": 1.0}]';
 
-    test('defaults to 10s interval and parses clients JSON once per sample and once per restore try', () async {
+    test('defaults to 2s interval and parses clients JSON once per sample and once per restore try', () async {
       var decodeCalls = 0;
       var clientQueries = 0;
       final moves = <String>[];
@@ -108,7 +108,7 @@ void main() {
       );
       addTearDown(keeper.dispose);
 
-      expect(keeper.every, const Duration(seconds: 10));
+      expect(keeper.every, const Duration(seconds: 2));
 
       // restore(): 3 client queries (2 retries + 1 mapped) -> exactly 3 JSON decodes of clients.
       await keeper.restore();
@@ -159,58 +159,227 @@ void main() {
       expect(sampleRuns, afterDispose);
     });
 
-    test('lifecycle cancels timer while hidden, saves position on hide/close, and resumes when shown', () async {
-      var pos = (100, 100);
-      var clientQueries = 0;
-      final saves = <(int, int)>[];
+    test(
+      'lifecycle cancels timer while hidden, keeps last sampled place when unmapped on hide/close, and restores it on resume',
+      () async {
+        var pos = (100, 100);
+        var mapped = true;
+        var clientQueries = 0;
+        final saves = <(int, int)>[];
+        final moves = <String>[];
 
+        final keeper = WindowPlaceKeeper(
+          saved: (100, 100),
+          every: const Duration(milliseconds: 30),
+          environment: hyprEnv,
+          processId: 42,
+          restoreDelay: const Duration(milliseconds: 5),
+          run: (args) async {
+            if (args.length == 2 && args[1] == 'clients') {
+              clientQueries++;
+              if (!mapped) return ProcessResult(0, 0, '[]', '');
+              return ProcessResult(
+                0,
+                0,
+                '[{"pid": 42, "floating": true, "fullscreen": 0, "at": [${pos.$1}, ${pos.$2}], "size": [800, 600]}]',
+                '',
+              );
+            }
+            if (args.length == 2 && args[1] == 'monitors') {
+              return ProcessResult(0, 0, monitorsJson, '');
+            }
+            if (args.isNotEmpty && args[0] == 'eval') {
+              moves.add(args[1]);
+            }
+            return ProcessResult(0, 0, '', '');
+          },
+          save: (x, y) async => saves.add((x, y)),
+        );
+        addTearDown(keeper.dispose);
+
+        keeper.start();
+
+        // Move while shown and wait for periodic sampling to capture (320, 240).
+        pos = (320, 240);
+        final deadline = DateTime.now().add(const Duration(seconds: 1));
+        while (saves.isEmpty && DateTime.now().isBefore(deadline)) {
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+        }
+        expect(saves, [(320, 240)]);
+
+        // On real Hyprland the window is already unmapped when Flutter reports hidden, so clients
+        // no longer lists it; the hide-time sample must keep the last sampled place (320, 240).
+        pos = (410, 290);
+        mapped = false;
+        keeper.lifecycle(AppLifecycleStateName.hidden);
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        expect(saves, [(320, 240)]);
+
+        final queriesWhileHidden = clientQueries;
+        await Future<void>.delayed(const Duration(milliseconds: 110));
+        expect(clientQueries, queriesWhileHidden, reason: 'timer must stay cancelled while hidden');
+
+        // Resume: Hyprland maps the window elsewhere, restore() moves it back to the last sampled
+        // place (320, 240), and periodic sampling resumes.
+        pos = (10, 20);
+        mapped = true;
+        keeper.lifecycle(AppLifecycleStateName.resumed);
+        await Future<void>.delayed(const Duration(milliseconds: 70));
+        expect(moves, isNotEmpty);
+        expect(moves.last, contains('x = 320, y = 240'));
+        expect(clientQueries, greaterThan(queriesWhileHidden));
+
+        // Explicit flush while still mapped saves immediately.
+        pos = (500, 400);
+        await keeper.flush();
+        expect(saves.last, (500, 400));
+
+        // Flush after unmap on close must keep (500, 400) and never overwrite it.
+        mapped = false;
+        final savesBeforeUnmappedFlush = List<(int, int)>.from(saves);
+        await keeper.flush();
+        expect(saves, savesBeforeUnmappedFlush);
+
+        // Restoring again still moves to (500, 400).
+        pos = (15, 25);
+        mapped = true;
+        await keeper.restore();
+        expect(moves.last, contains('x = 500, y = 400'));
+      },
+    );
+
+    test('reads Hyprland IPC request socket for j/clients and j/monitors without spawning hyprctl', () async {
+      final tmp = Directory.systemTemp.createTempSync('kit-hypr-');
+      addTearDown(() => tmp.deleteSync(recursive: true));
+      final sigDir = Directory('${tmp.path}/hypr/sig1')..createSync(recursive: true);
+      final sockPath = '${sigDir.path}/.socket.sock';
+
+      final received = <String>[];
+      final server = await ServerSocket.bind(InternetAddress(sockPath, type: InternetAddressType.unix), 0);
+      addTearDown(server.close);
+      server.listen((client) {
+        final buf = StringBuffer();
+        client.listen((chunk) {
+          buf.write(utf8.decode(chunk));
+          final req = buf.toString();
+          if (req == 'j/clients' || req == 'j/monitors') {
+            received.add(req);
+            final reply = req == 'j/clients'
+                ? '[{"pid": 42, "floating": true, "fullscreen": 0, "at": [260, 180], "size": [800, 600]}]'
+                : monitorsJson;
+            client.write(reply);
+            client.close();
+          }
+        });
+      });
+
+      final env = {
+        'XDG_CURRENT_DESKTOP': 'Hyprland',
+        'XDG_RUNTIME_DIR': tmp.path,
+        'HYPRLAND_INSTANCE_SIGNATURE': 'sig1',
+      };
+
+      // Default transport (run: null) uses the socket directly.
+      final defaultSaves = <(int, int)>[];
+      final defaultKeeper = WindowPlaceKeeper(
+        saved: null,
+        environment: env,
+        processId: 42,
+        save: (x, y) async => defaultSaves.add((x, y)),
+      );
+      addTearDown(defaultKeeper.dispose);
+      await defaultKeeper.sample();
+      expect(defaultSaves, [(260, 180)]);
+      expect(received, ['j/clients']);
+
+      // With useSocket: true + fallback run, socket serves j/clients & j/monitors; only eval hits run.
+      final fallbackCalls = <List<String>>[];
       final keeper = WindowPlaceKeeper(
-        saved: (100, 100),
-        every: const Duration(milliseconds: 30),
-        environment: hyprEnv,
+        saved: (120, 80),
+        environment: env,
         processId: 42,
         restoreDelay: const Duration(milliseconds: 5),
+        useSocket: true,
         run: (args) async {
-          if (args.length == 2 && args[1] == 'clients') {
-            clientQueries++;
-            return ProcessResult(
-              0,
-              0,
-              '[{"pid": 42, "floating": true, "fullscreen": 0, "at": [${pos.$1}, ${pos.$2}], "size": [800, 600]}]',
-              '',
-            );
-          }
-          if (args.length == 2 && args[1] == 'monitors') {
-            return ProcessResult(0, 0, monitorsJson, '');
-          }
+          fallbackCalls.add(args);
           return ProcessResult(0, 0, '', '');
         },
-        save: (x, y) async => saves.add((x, y)),
+        save: (_, _) async {},
       );
       addTearDown(keeper.dispose);
 
-      keeper.start();
-      await Future<void>.delayed(const Duration(milliseconds: 20));
+      await keeper.restore();
+      expect(received, ['j/clients', 'j/clients', 'j/monitors']);
+      expect(fallbackCalls, hasLength(1));
+      expect(fallbackCalls.single.first, 'eval');
+    });
 
-      // Move window and hide: must save the new position AND cancel the periodic timer.
-      pos = (320, 240);
-      keeper.lifecycle(AppLifecycleStateName.hidden);
-      await Future<void>.delayed(const Duration(milliseconds: 20));
-      expect(saves, [(320, 240)]);
+    test('falls back to hyprctl when IPC socket is missing, invalid, or signature is unsafe', () async {
+      final tmp = Directory.systemTemp.createTempSync('kit-hypr-fb-');
+      addTearDown(() => tmp.deleteSync(recursive: true));
 
-      final queriesWhileHidden = clientQueries;
-      await Future<void>.delayed(const Duration(milliseconds: 110));
-      expect(clientQueries, queriesWhileHidden, reason: 'timer must stay cancelled while hidden');
+      Future<(List<(int, int)>, int)> runSample(Map<String, String> env) async {
+        final saves = <(int, int)>[];
+        var fallbackCalls = 0;
+        final keeper = WindowPlaceKeeper(
+          saved: null,
+          environment: env,
+          processId: 42,
+          useSocket: true,
+          run: (args) async {
+            fallbackCalls++;
+            return ProcessResult(
+              0,
+              0,
+              '[{"pid": 42, "floating": true, "fullscreen": 0, "at": [310, 220], "size": [800, 600]}]',
+              '',
+            );
+          },
+          save: (x, y) async => saves.add((x, y)),
+        );
+        addTearDown(keeper.dispose);
+        await keeper.sample();
+        return (saves, fallbackCalls);
+      }
 
-      // Resume: restarts timer and restores.
-      keeper.lifecycle(AppLifecycleStateName.resumed);
-      await Future<void>.delayed(const Duration(milliseconds: 70));
-      expect(clientQueries, greaterThan(queriesWhileHidden));
+      // 1. Missing socket -> falls back to hyprctl.
+      final (savesMissing, callsMissing) = await runSample({
+        'XDG_CURRENT_DESKTOP': 'Hyprland',
+        'XDG_RUNTIME_DIR': tmp.path,
+        'HYPRLAND_INSTANCE_SIGNATURE': 'missing-sig',
+      });
+      expect(savesMissing, [(310, 220)]);
+      expect(callsMissing, 1);
 
-      // Move window and flush on close: position is saved immediately.
-      pos = (500, 400);
-      await keeper.flush();
-      expect(saves.last, (500, 400));
+      // 2. Non-JSON reply from socket -> falls back to hyprctl.
+      final badDir = Directory('${tmp.path}/hypr/bad-reply')..createSync(recursive: true);
+      final badServer = await ServerSocket.bind(
+        InternetAddress('${badDir.path}/.socket.sock', type: InternetAddressType.unix),
+        0,
+      );
+      addTearDown(badServer.close);
+      badServer.listen((client) {
+        client.listen((_) {
+          client.write('unknown request');
+          client.close();
+        });
+      });
+      final (savesBad, callsBad) = await runSample({
+        'XDG_CURRENT_DESKTOP': 'Hyprland',
+        'XDG_RUNTIME_DIR': tmp.path,
+        'HYPRLAND_INSTANCE_SIGNATURE': 'bad-reply',
+      });
+      expect(savesBad, [(310, 220)]);
+      expect(callsBad, 1);
+
+      // 3. Path traversal in HYPRLAND_INSTANCE_SIGNATURE -> refuses socket, falls back to hyprctl.
+      final (savesUnsafe, callsUnsafe) = await runSample({
+        'XDG_CURRENT_DESKTOP': 'Hyprland',
+        'XDG_RUNTIME_DIR': tmp.path,
+        'HYPRLAND_INSTANCE_SIGNATURE': '../bad-reply',
+      });
+      expect(savesUnsafe, [(310, 220)]);
+      expect(callsUnsafe, 1);
     });
   });
 }
