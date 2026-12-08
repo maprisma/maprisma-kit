@@ -5,6 +5,11 @@ All notable changes to `maprisma-kit` (`maprisma_core_kit` and `maprisma_ui`) ar
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.2] - 2026-12-08
+
+### Fixed
+- **`SettingsPage` semantics crash (`maprisma_ui`)**: the page's `ListView` now uses `addSemanticIndexes: false`. Its single tall child sat in an `IndexedSemantics` node that is no semantics boundary, and with Flutter 3.47 the semantics pass threw "Null check operator used on a null value" (`_updateSemanticsNodeGeometry`) when a new look cross-faded the theme while a drop-down was closing and a button was scrolled beyond viewport + cache extent (seen in Maprisma Settings › Corners). Regression test `settings_page_semantics_test.dart`.
+
 ## [0.4.1] - 2026-12-08
 
 ### Added

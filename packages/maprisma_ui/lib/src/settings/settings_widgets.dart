@@ -58,6 +58,11 @@ class SettingsPage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => ListView(
+    // The page is one tall child, so ListView's IndexedSemantics wrapper (index 0) would form a
+    // semantics node that is no boundary. With Flutter 3.47 that made the semantics pass crash
+    // (null geometry in _updateSemanticsNodeGeometry) when the theme cross-faded while a dropdown
+    // route closed and a button sat beyond viewport + cacheExtent.
+    addSemanticIndexes: false,
     padding: EdgeInsets.fromLTRB(SettingsMetrics.sidePadding(context), 16, SettingsMetrics.sidePadding(context), 24),
     children: [
       Center(
