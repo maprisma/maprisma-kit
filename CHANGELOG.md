@@ -5,6 +5,11 @@ All notable changes to `maprisma-kit` (`maprisma_core_kit` and `maprisma_ui`) ar
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.3] - 2026-12-08
+
+### Added
+- **Loadable local models (`maprisma_core_kit`, `ai.dart`)**: `localServerModelLoadable(row)` tells whether a `/v1/models` (or llama.cpp `/models`) row can be loaded. A llama.cpp router (`--models-preset models.ini`) lists every preset section even without a GGUF file (`source: "preset"`, no `-m`/`--model`/`-hf`/`--hf-repo`/`-mu`/`--model-url` in `status.args`); such rows are not loadable and must not become `llama:<id>` helpers, so Automatic never picks a model that cannot load and fresh installs without models get no llama helpers. Rows without a `status` map (single-model llama-server, LM Studio, Ollama) and non-preset sources (`models_dir`) stay loadable. Also `loadableLocalServerModels(rows)`, `localServerModelsState(rows)` → `LocalServerModels.none` / `.notLoadable` / `.loadable` (for "llama.cpp is running — no models in <folder> yet"), and `llamaModelsDir()` reading `LLAMA_ARG_MODELS_DIR` from `~/.config/llama.cpp/server.env` (null if missing). Nothing downloads a model. Tests `loadable_models_test.dart`.
+
 ## [0.4.2] - 2026-12-08
 
 ### Fixed

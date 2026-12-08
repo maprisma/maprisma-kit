@@ -185,3 +185,127 @@ String? resolveSharedHelper(String choice, List<String> ready) {
   if (choice.isNotEmpty && choice != sharedHelperAuto) return ready.contains(choice) ? choice : null;
   return orderSharedHelperIds(ready).firstOrNull;
 }
+
+// --- which models a local model server can actually load ----------------------------------
+//
+// A llama.cpp router (`llama-server --models-preset models.ini`) lists every `[section]` of
+// models.ini in /v1/models and /models, also when no GGUF file exists for it: such a row has
+// `source: "preset"` and a `status` whose `args` carry no model argument. Models found in the
+// models folder come as `source: "models_dir"` with `--model <path>`. Single-model servers and
+// LM Studio / Ollama OpenAI endpoints have no `status` at all. Only loadable rows may become
+// helpers (`llama:<id>`), so Automatic never picks a model that cannot load and a fresh install
+// without models has no llama helpers. Nothing here downloads a model.
+
+/// Arguments that name a model to load (bare form, then the value follows).
+const _modelFlags = {'-m', '--model', '-hf', '-hfr', '--hf-repo', '-mu', '--model-url'};
+
+/// Whether `args` names a model: a bare model flag followed by a non-empty value, or the
+/// `--model=<path>` form.
+bool _namesModel(List args) {
+  for (var i = 0; i < args.length; i++) {
+    final a = args[i];
+    if (a is! String) continue;
+    if (_modelFlags.contains(a)) {
+      final next = i + 1 < args.length ? args[i + 1] : null;
+      if (next is String && next.isNotEmpty) return true;
+      continue;
+    }
+    final eq = a.indexOf('=');
+    if (eq > 0 && _modelFlags.contains(a.substring(0, eq)) && eq < a.length - 1) return true;
+  }
+  return false;
+}
+
+/// Whether a model row of an OpenAI-style `/v1/models` (or llama.cpp `/models`) answer can be
+/// loaded: true when the row has no `status` map (single-model llama-server, LM Studio,
+/// Ollama), when `status.args` names a model (`-m`, `--model`, `-hf`, `--hf-repo`, `-mu`,
+/// `--model-url`, also as `--model=<path>`), or when `source` is a String other than
+/// `"preset"` (e.g. `"models_dir"`); false for a llama.cpp router preset without a model file.
+bool localServerModelLoadable(Map<String, dynamic> row) {
+  final status = row['status'];
+  if (status is! Map) return true;
+  final args = status['args'];
+  if (args is List && _namesModel(args)) return true;
+  final source = row['source'];
+  return source is String && source.isNotEmpty && source != 'preset';
+}
+
+/// The loadable rows ([localServerModelLoadable]) of a model list (`data` of `/v1/models`, or
+/// `models` / `data` of `/models`), in their order; entries that are no JSON object are left out.
+List<Map<String, dynamic>> loadableLocalServerModels(Iterable<Object?> rows) => [
+  for (final r in rows)
+    if (r is Map<String, dynamic> && localServerModelLoadable(r)) r,
+];
+
+/// What a running local model server offers ([localServerModelsState]).
+enum LocalServerModels {
+  /// It lists no models at all.
+  none,
+
+  /// It lists models, but none can be loaded (llama.cpp presets without a GGUF file): the app
+  /// says `llama.cpp is running — no models in <folder> yet` ([llamaModelsDir]).
+  notLoadable,
+
+  /// At least one listed model can be loaded.
+  loadable,
+}
+
+/// Whether the model list [rows] of a running server is empty, holds only models that cannot be
+/// loaded, or at least one loadable model ([localServerModelLoadable]).
+LocalServerModels localServerModelsState(Iterable<Object?> rows) {
+  var any = false;
+  for (final r in rows) {
+    if (r is! Map<String, dynamic>) continue;
+    if (localServerModelLoadable(r)) return LocalServerModels.loadable;
+    any = true;
+  }
+  return any ? LocalServerModels.notLoadable : LocalServerModels.none;
+}
+
+/// Largest `server.env` read.
+const _maxServerEnvBytes = 65536;
+
+/// The llama.cpp models folder: `LLAMA_ARG_MODELS_DIR` from `<configHome>/llama.cpp/server.env`
+/// ([configHome] defaults to `${XDG_CONFIG_HOME:-$HOME/.config}`). Accepts `export NAME=value`
+/// and single or double quotes, expands a leading `~/` or `$HOME/`; the last assignment wins.
+/// `null` when the file is missing, unreadable, over 64 KiB or sets no non-empty value. Only
+/// read to show the folder to the user, never used to load or download a model.
+String? llamaModelsDir({String? configHome}) {
+  final env = Platform.environment;
+  final home = env['HOME'] ?? '';
+  final xdg = env['XDG_CONFIG_HOME'];
+  final base = configHome ?? (xdg != null && xdg.isNotEmpty ? xdg : '$home/.config');
+  final String text;
+  try {
+    final f = File('$base/llama.cpp/server.env');
+    if (f.lengthSync() > _maxServerEnvBytes) return null;
+    text = f.readAsStringSync();
+  } on FileSystemException {
+    return null;
+  } on FormatException {
+    return null;
+  }
+  String? dir;
+  for (var line in const LineSplitter().convert(text)) {
+    line = line.trim();
+    if (line.startsWith('export ')) line = line.substring(7).trimLeft();
+    if (!line.startsWith('LLAMA_ARG_MODELS_DIR=')) continue;
+    var v = line.substring('LLAMA_ARG_MODELS_DIR='.length).trim();
+    if (v.length >= 2 && (v[0] == '"' || v[0] == "'") && v.endsWith(v[0])) {
+      v = v.substring(1, v.length - 1);
+    }
+    if (home.isNotEmpty) {
+      if (v == '~' || v == r'$HOME') {
+        v = home;
+      } else if (v.startsWith('~/')) {
+        v = '$home${v.substring(1)}';
+      } else if (v.startsWith(r'$HOME/')) {
+        v = '$home${v.substring(5)}';
+      } else if (v.startsWith(r'${HOME}/')) {
+        v = '$home${v.substring(7)}';
+      }
+    }
+    dir = v.isEmpty ? null : v;
+  }
+  return dir;
+}
