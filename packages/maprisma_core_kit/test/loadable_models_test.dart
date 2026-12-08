@@ -35,6 +35,12 @@ void main() {
       ['--hf-repo=org/repo'],
       ['-mu', 'https://x/a.gguf'],
       ['--model-url=https://x/a.gguf'],
+      ['-dr', 'ai/gemma3'],
+      ['--docker-repo', 'ai/gemma3:Q4'],
+      ['--docker-repo=ai/gemma3'],
+      ['--gpt-oss-20b-default'],
+      ['--fim-qwen-1.5b-default'],
+      ['--alias', 'x', '--model', '/m/a.gguf'],
     ]) {
       expect(localServerModelLoadable(_router('preset', [...base, ...a])), isTrue, reason: '$a');
     }
@@ -48,9 +54,30 @@ void main() {
       ['--model', ''],
       ['--model'],
       ['--alias', '--model'],
+      ['--alias', '--model', '/m/a.gguf'],
+      ['-a', '-m', '/m/a.gguf'],
+      ['--alias', '--gpt-oss-20b-default'],
+      ['--model', '   '],
+      ['--model=  '],
+      ['--model', '--ctx-size', '8192'],
+      ['--model=-x'],
+      ['--spec-default'],
     ]) {
       expect(localServerModelLoadable(_router('preset', [...base, ...a])), isFalse, reason: '$a');
     }
+  });
+
+  test('status.value decides live and missing models, unloaded goes by args/source', () {
+    for (final v in ['loaded', 'loading', 'sleeping']) {
+      expect(localServerModelLoadable(_router('preset', base, value: v)), isTrue, reason: v);
+    }
+    for (final v in ['incomplete', 'downloading', 'download_failed', 'failed']) {
+      expect(localServerModelLoadable(_router('cache', [...base, '--hf-repo', 'org/repo'], value: v)), isFalse, reason: v);
+    }
+    expect(localServerModelLoadable(_router('preset', base)), isFalse);
+    expect(localServerModelLoadable(_router('cache', base)), isTrue);
+    expect(localServerModelLoadable(_router('preset', [...base, '-m', '/m/a.gguf'], value: 'odd')), isTrue);
+    expect(localServerModelLoadable({'id': 'x', 'source': 'preset', 'status': {'args': base}}), isFalse);
   });
 
   test('single-model server, LM Studio and Ollama rows (no status) are loadable', () {
@@ -84,33 +111,67 @@ void main() {
 
   group('llamaModelsDir', () {
     late Directory tmp;
+    const home = '/home/u';
     setUp(() => tmp = Directory.systemTemp.createTempSync('kit-llama-env-'));
     tearDown(() => tmp.deleteSync(recursive: true));
 
-    void env(String text) {
-      Directory('${tmp.path}/llama.cpp').createSync();
+    String? read(String text, {Map<String, String> env = const {'HOME': home}}) {
+      Directory('${tmp.path}/llama.cpp').createSync(recursive: true);
       File('${tmp.path}/llama.cpp/server.env').writeAsStringSync(text);
+      return llamaModelsDir(configHome: tmp.path, env: env);
     }
 
-    test('missing file is null', () => expect(llamaModelsDir(configHome: tmp.path), isNull));
+    test('missing file is null', () => expect(llamaModelsDir(configHome: tmp.path, env: {'HOME': home}), isNull));
 
-    test('reads plain, quoted, export forms; last wins', () {
-      env('LLAMA_ARG_HOST=127.0.0.1\nLLAMA_ARG_MODELS_DIR=/mnt/Data/Ai/Models\n');
-      expect(llamaModelsDir(configHome: tmp.path), '/mnt/Data/Ai/Models');
-      env('# c\nexport LLAMA_ARG_MODELS_DIR="/a b"\nLLAMA_ARG_MODELS_DIR=\'/c\'\n');
-      expect(llamaModelsDir(configHome: tmp.path), '/c');
+    test('default path from XDG_CONFIG_HOME (absolute only), null without a home', () {
+      read('LLAMA_ARG_MODELS_DIR=/x\n');
+      expect(llamaModelsDir(env: {'HOME': home, 'XDG_CONFIG_HOME': tmp.path}), '/x');
+      expect(llamaModelsDir(env: {'HOME': tmp.path, 'XDG_CONFIG_HOME': 'rel'}), isNull); // $HOME/.config
+      expect(llamaModelsDir(env: {'XDG_CONFIG_HOME': tmp.path}), isNull);
+      expect(llamaModelsDir(env: {'HOME': '', 'XDG_CONFIG_HOME': tmp.path}), isNull);
     });
 
-    test('expands home, empty value is null', () {
-      final home = Platform.environment['HOME']!;
-      env('LLAMA_ARG_MODELS_DIR=~/models\n');
-      expect(llamaModelsDir(configHome: tmp.path), '$home/models');
-      env(r'LLAMA_ARG_MODELS_DIR=$HOME/m' '\n');
-      expect(llamaModelsDir(configHome: tmp.path), '$home/m');
-      env('LLAMA_ARG_MODELS_DIR=\nLLAMA_ARG_PORT=1\n');
-      expect(llamaModelsDir(configHome: tmp.path), isNull);
-      env('LLAMA_ARG_PORT=1\n');
-      expect(llamaModelsDir(configHome: tmp.path), isNull);
+    test('follows a symlinked server.env, refuses oversized or non-UTF-8', () {
+      final real = File('${tmp.path}/real.env')..writeAsStringSync('LLAMA_ARG_MODELS_DIR=/s\n');
+      Directory('${tmp.path}/llama.cpp').createSync();
+      Link('${tmp.path}/llama.cpp/server.env').createSync(real.path);
+      expect(llamaModelsDir(configHome: tmp.path, env: {'HOME': home}), '/s');
+      File('${tmp.path}/llama.cpp/server.env').deleteSync();
+      expect(read('LLAMA_ARG_MODELS_DIR=/a\n${'#' * 70000}\n'), isNull);
+      File('${tmp.path}/llama.cpp/server.env').writeAsBytesSync([0xff, 0xfe, 0x0a]);
+      expect(llamaModelsDir(configHome: tmp.path, env: {'HOME': home}), isNull);
+    });
+
+    test('reads plain, quoted, export forms; last wins', () {
+      expect(read('LLAMA_ARG_HOST=127.0.0.1\nLLAMA_ARG_MODELS_DIR=/mnt/Data/Ai/Models\n'), '/mnt/Data/Ai/Models');
+      expect(read('# c\nexport LLAMA_ARG_MODELS_DIR="/a b"\nLLAMA_ARG_MODELS_DIR=\'/c\'\n'), '/c');
+      expect(read('export\tLLAMA_ARG_MODELS_DIR=/t\n'), '/t');
+      expect(read('export   LLAMA_ARG_MODELS_DIR="/q" \n'), '/q');
+      expect(read('LLAMA_ARG_MODELS_DIR=/m # my models\n'), '/m');
+      expect(read('LLAMA_ARG_MODELS_DIR="/a #b" # c\n'), '/a #b');
+      expect(read('LLAMA_ARG_MODELS_DIR=/x#y\n'), '/x#y');
+    });
+
+    test('expands home outside single quotes', () {
+      expect(read('LLAMA_ARG_MODELS_DIR=~/models\n'), '$home/models');
+      expect(read(r'LLAMA_ARG_MODELS_DIR=$HOME/m' '\n'), '$home/m');
+      expect(read(r'LLAMA_ARG_MODELS_DIR="${HOME}/m"' '\n'), '$home/m');
+      expect(read('LLAMA_ARG_MODELS_DIR=~\n'), home);
+      expect(read(r'LLAMA_ARG_MODELS_DIR=$HOME' '\n'), home);
+      expect(read(r'LLAMA_ARG_MODELS_DIR=${HOME}' '\n'), home);
+      expect(read(r"LLAMA_ARG_MODELS_DIR='$HOME/m'" '\n'), r'$HOME/m');
+      expect(read(r'LLAMA_ARG_MODELS_DIR=$HOMEX/m' '\n'), r'$HOMEX/m');
+      expect(read('LLAMA_ARG_MODELS_DIR=~/m\n', env: {}), isNull);
+      // configHome given: a plain path needs no home
+      expect(read('LLAMA_ARG_MODELS_DIR=/p\n', env: {}), '/p');
+    });
+
+    test('empty, blank or absent value is null', () {
+      expect(read('LLAMA_ARG_MODELS_DIR=\nLLAMA_ARG_PORT=1\n'), isNull);
+      expect(read('LLAMA_ARG_MODELS_DIR=   \n'), isNull);
+      expect(read('LLAMA_ARG_MODELS_DIR="  "\n'), isNull);
+      expect(read('LLAMA_ARG_MODELS_DIR= # none\n'), isNull);
+      expect(read('LLAMA_ARG_PORT=1\n'), isNull);
     });
   });
 }

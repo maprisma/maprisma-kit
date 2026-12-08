@@ -13,6 +13,7 @@ library;
 import 'dart:convert';
 import 'dart:io';
 
+import '../files/paths.dart' show xdgConfigHome;
 import '../files/private_files.dart';
 
 const sharedHelperAuto = 'auto';
@@ -196,34 +197,65 @@ String? resolveSharedHelper(String choice, List<String> ready) {
 // helpers (`llama:<id>`), so Automatic never picks a model that cannot load and a fresh install
 // without models has no llama helpers. Nothing here downloads a model.
 
-/// Arguments that name a model to load (bare form, then the value follows).
-const _modelFlags = {'-m', '--model', '-hf', '-hfr', '--hf-repo', '-mu', '--model-url'};
+/// Arguments that name a model to load (bare form, then the value follows), as in
+/// `llama-server --help`: `-m`, `-hf`/`-hfr`, `-mu`, `-dr`.
+const _modelFlags = {'-m', '--model', '-hf', '-hfr', '--hf-repo', '-mu', '--model-url', '-dr', '--docker-repo'};
 
-/// Whether `args` names a model: a bare model flag followed by a non-empty value, or the
-/// `--model=<path>` form.
+/// Options whose value may look like a flag (`--alias --model` names an alias, not a model).
+const _aliasFlags = {'-a', '--alias'};
+
+/// A usable flag value: not empty or blank, and no flag itself.
+bool _modelValue(Object? v) => v is String && v.trim().isNotEmpty && !v.startsWith('-');
+
+/// A built-in model shortcut (`--gpt-oss-20b-default`, `--fim-qwen-1.5b-default`, …); not
+/// `--spec-default`, which only turns on speculative decoding.
+bool _shortcutFlag(String a) => a.startsWith('--') && a.endsWith('-default') && a != '--spec-default';
+
+/// Whether `args` names a model: a model flag followed by a usable value, the
+/// `--model=<value>` form, or a built-in `--…-default` shortcut. An argument that is the value of
+/// `--alias` / `-a` never counts.
 bool _namesModel(List args) {
   for (var i = 0; i < args.length; i++) {
     final a = args[i];
     if (a is! String) continue;
+    if (_aliasFlags.contains(a)) {
+      i++; // its value is a name, never a flag
+      continue;
+    }
+    if (_shortcutFlag(a)) return true;
     if (_modelFlags.contains(a)) {
-      final next = i + 1 < args.length ? args[i + 1] : null;
-      if (next is String && next.isNotEmpty) return true;
+      if (i + 1 < args.length && _modelValue(args[i + 1])) return true;
       continue;
     }
     final eq = a.indexOf('=');
-    if (eq > 0 && _modelFlags.contains(a.substring(0, eq)) && eq < a.length - 1) return true;
+    if (eq > 0 && _modelFlags.contains(a.substring(0, eq)) && _modelValue(a.substring(eq + 1))) return true;
   }
   return false;
 }
 
+/// llama.cpp router states in which the model is (or is being) in memory.
+const _liveStates = {'loaded', 'loading', 'sleeping'};
+
+/// llama.cpp router states in which the model file is not there (yet), whatever the args say.
+const _missingStates = {'incomplete', 'downloading', 'download_failed', 'failed'};
+
 /// Whether a model row of an OpenAI-style `/v1/models` (or llama.cpp `/models`) answer can be
-/// loaded: true when the row has no `status` map (single-model llama-server, LM Studio,
-/// Ollama), when `status.args` names a model (`-m`, `--model`, `-hf`, `--hf-repo`, `-mu`,
-/// `--model-url`, also as `--model=<path>`), or when `source` is a String other than
-/// `"preset"` (e.g. `"models_dir"`); false for a llama.cpp router preset without a model file.
+/// loaded:
+/// * true when the row has no `status` map (single-model llama-server, LM Studio, Ollama);
+/// * by `status.value`: `loaded`, `loading`, `sleeping` are loadable, `incomplete`,
+///   `downloading`, `download_failed`, `failed` are not (whatever the args or source say);
+/// * otherwise (`unloaded`, unknown or missing value) true when `status.args` names a model
+///   (`-m`, `--model`, `-hf`, `-hfr`, `--hf-repo`, `-mu`, `--model-url`, `-dr`,
+///   `--docker-repo`, also as `--model=<value>`, or a built-in `--…-default` model shortcut),
+///   or when `source` is a String other than `"preset"` (e.g. `"models_dir"`).
+///
+/// False for a llama.cpp router preset without a model file.
 bool localServerModelLoadable(Map<String, dynamic> row) {
   final status = row['status'];
   if (status is! Map) return true;
+  final value = status['value'];
+  if (_liveStates.contains(value)) return true;
+  if (_missingStates.contains(value)) return false;
   final args = status['args'];
   if (args is List && _namesModel(args)) return true;
   final source = row['source'];
@@ -265,47 +297,58 @@ LocalServerModels localServerModelsState(Iterable<Object?> rows) {
 /// Largest `server.env` read.
 const _maxServerEnvBytes = 65536;
 
+final _exportPrefix = RegExp(r'^export\s+');
+final _trailingComment = RegExp(r'\s+#.*$');
+
 /// The llama.cpp models folder: `LLAMA_ARG_MODELS_DIR` from `<configHome>/llama.cpp/server.env`
-/// ([configHome] defaults to `${XDG_CONFIG_HOME:-$HOME/.config}`). Accepts `export NAME=value`
-/// and single or double quotes, expands a leading `~/` or `$HOME/`; the last assignment wins.
-/// `null` when the file is missing, unreadable, over 64 KiB or sets no non-empty value. Only
-/// read to show the folder to the user, never used to load or download a model.
-String? llamaModelsDir({String? configHome}) {
-  final env = Platform.environment;
-  final home = env['HOME'] ?? '';
-  final xdg = env['XDG_CONFIG_HOME'];
-  final base = configHome ?? (xdg != null && xdg.isNotEmpty ? xdg : '$home/.config');
+/// ([configHome] defaults to [xdgConfigHome] of [env], itself `Platform.environment` by default).
+///
+/// Reads like a shell would for the simple cases: `export NAME=value`, a value in single quotes
+/// (taken as it is) or double quotes, an unquoted value up to a ` #comment`; `~`, `$HOME` and
+/// `${HOME}` (alone or before `/`) expand outside single quotes. The last assignment wins.
+/// `null` when there is no home (`HOME` unset or empty and no [configHome]), the file is missing,
+/// unreadable or over 64 KiB, the value is empty or blank, or it needs a home that is not set.
+/// Only read to show the folder to the user, never used to load or download a model.
+String? llamaModelsDir({String? configHome, Map<String, String>? env}) {
+  final e = env ?? Platform.environment;
+  final home = e['HOME'] ?? '';
+  if (configHome == null && home.isEmpty) return null;
+  final bytes = readRegularBytes(
+    '${configHome ?? xdgConfigHome(e)}/llama.cpp/server.env',
+    maxBytes: _maxServerEnvBytes,
+    follow: true,
+  );
+  if (bytes == null) return null;
   final String text;
   try {
-    final f = File('$base/llama.cpp/server.env');
-    if (f.lengthSync() > _maxServerEnvBytes) return null;
-    text = f.readAsStringSync();
-  } on FileSystemException {
-    return null;
+    text = utf8.decode(bytes);
   } on FormatException {
     return null;
   }
+  const name = 'LLAMA_ARG_MODELS_DIR=';
   String? dir;
   for (var line in const LineSplitter().convert(text)) {
-    line = line.trim();
-    if (line.startsWith('export ')) line = line.substring(7).trimLeft();
-    if (!line.startsWith('LLAMA_ARG_MODELS_DIR=')) continue;
-    var v = line.substring('LLAMA_ARG_MODELS_DIR='.length).trim();
-    if (v.length >= 2 && (v[0] == '"' || v[0] == "'") && v.endsWith(v[0])) {
-      v = v.substring(1, v.length - 1);
+    line = line.trim().replaceFirst(_exportPrefix, '');
+    if (!line.startsWith(name)) continue;
+    var v = line.substring(name.length);
+    var expand = true;
+    if (v.startsWith("'") || v.startsWith('"')) {
+      final end = v.indexOf(v[0], 1);
+      expand = v[0] == '"';
+      v = end < 0 ? v.substring(1) : v.substring(1, end);
+    } else {
+      v = v.replaceFirst(_trailingComment, '').trim();
     }
-    if (home.isNotEmpty) {
-      if (v == '~' || v == r'$HOME') {
-        v = home;
-      } else if (v.startsWith('~/')) {
-        v = '$home${v.substring(1)}';
-      } else if (v.startsWith(r'$HOME/')) {
-        v = '$home${v.substring(5)}';
-      } else if (v.startsWith(r'${HOME}/')) {
-        v = '$home${v.substring(7)}';
-      }
-    }
-    dir = v.isEmpty ? null : v;
+    dir = v.trim().isEmpty ? null : (expand ? _expandHome(v, home) : v);
   }
   return dir;
+}
+
+/// [v] with a leading `~`, `$HOME` or `${HOME}` (alone or before `/`) replaced by [home];
+/// `null` when it needs a home and [home] is empty.
+String? _expandHome(String v, String home) {
+  for (final h in const ['~', r'${HOME}', r'$HOME']) {
+    if (v == h || v.startsWith('$h/')) return home.isEmpty ? null : '$home${v.substring(h.length)}';
+  }
+  return v;
 }
