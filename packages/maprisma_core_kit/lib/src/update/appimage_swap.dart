@@ -5,6 +5,7 @@ library;
 import 'dart:convert';
 import 'dart:ffi';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:math';
 import 'dart:typed_data';
 
@@ -287,17 +288,11 @@ Future<void> atomicSwapAppImage({
       throw UpdateSwapException('checksum_mismatch', 'Downloaded AppImage failed SHA-256 verification');
     }
 
-    if (libc.fsync(tmpFd) != 0) {
-      throw UpdateSwapException('fsync_failed', 'Failed to sync staged AppImage: ${_errText()}');
-    }
     // Preserve the user's original permission bits while ensuring owner-executable (0o100).
     final targetMode = (preTarget.mode & 0x1ff) | 0x40;
-    if (libc.fchmod(tmpFd, targetMode) != 0) {
-      throw UpdateSwapException('chmod_failed', 'Failed to mark staged AppImage executable: ${_errText()}');
-    }
-
-    // Re-verify SHA-256 directly from the open fd (no re-open, zero TOCTOU).
-    final rehashHex = _hashOpenFd(tmpFd);
+    // Offload fsync + fchmod + open-fd SHA-256 readback to a worker isolate so large AppImages
+    // never block the UI isolate (no re-open, zero TOCTOU; fd stays open until finally).
+    final rehashHex = await _fsyncChmodAndHashOffIsolate(tmpFd, targetMode);
     if (!constantTimeEqualsHex(rehashHex, expectedNorm)) {
       throw UpdateSwapException('checksum_mismatch', 'Staged AppImage failed post-fsync SHA-256 re-verification');
     }
@@ -341,8 +336,8 @@ Future<void> atomicSwapAppImage({
     }
     swapped = true;
 
-    // Persist directory entry update.
-    libc.fsync(dirFd);
+    // Persist directory entry update off the UI isolate.
+    await _fsyncDirOffIsolate(dirFd);
   } finally {
     if (tmpFd >= 0) libc.close(tmpFd);
     if (!swapped && tmpName != null) {
@@ -357,6 +352,26 @@ Future<void> atomicSwapAppImage({
   }
 }
 
+Future<String> _fsyncChmodAndHashOffIsolate(int fd, int targetMode) =>
+    Isolate.run(() => _fsyncChmodAndHashFd(fd, targetMode));
+
+Future<void> _fsyncDirOffIsolate(int fd) => Isolate.run(() => _fsyncDirFd(fd));
+
+void _fsyncDirFd(int fd) {
+  _SwapLibc.instance.fsync(fd);
+}
+
+String _fsyncChmodAndHashFd(int fd, int targetMode) {
+  final libc = _SwapLibc.instance;
+  if (libc.fsync(fd) != 0) {
+    throw UpdateSwapException('fsync_failed', 'Failed to sync staged AppImage: ${_errText()}');
+  }
+  if (libc.fchmod(fd, targetMode) != 0) {
+    throw UpdateSwapException('chmod_failed', 'Failed to mark staged AppImage executable: ${_errText()}');
+  }
+  return _hashOpenFd(fd);
+}
+
 String _hashOpenFd(int fd) {
   final libc = _SwapLibc.instance;
   if (libc.lseek(fd, 0, 0) < 0) {
@@ -364,6 +379,7 @@ String _hashOpenFd(int fd) {
   }
   const chunkSize = 64 * 1024;
   final buf = _alloc(chunkSize);
+  final fullView = buf.asTypedList(chunkSize);
   final collector = _DigestCollector();
   final hasher = sha256.startChunkedConversion(collector);
   try {
@@ -374,7 +390,9 @@ String _hashOpenFd(int fd) {
         throw UpdateSwapException('verify_failed', 'Failed reading staged AppImage: ${_errText()}');
       }
       if (n == 0) break;
-      hasher.add(Uint8List.fromList(buf.asTypedList(n)));
+      // HashSink.add copies synchronously into its internal 64-byte block buffer,
+      // so passing a zero-copy view avoids per-chunk Uint8List.fromList allocations.
+      hasher.add(n == chunkSize ? fullView : Uint8List.sublistView(fullView, 0, n));
     }
   } finally {
     libc.free(buf.cast());

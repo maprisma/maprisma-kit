@@ -6,6 +6,7 @@ export 'package:maprisma_core_kit/desktop.dart'
         chosenWindowStyle,
         glassyAlpha,
         readWindowsFile,
+        resolveWindowStyleFromSettings,
         resolvedWindowStyle,
         transparentAlpha,
         windowAlpha,
@@ -13,5 +14,6 @@ export 'package:maprisma_core_kit/desktop.dart'
         windowStyles,
         windowsFilePath,
         writeWindowsSetting;
+export 'package:maprisma_core_kit/files.dart' show FileStatStamp, fileStatStamp;
 
 export 'src/window_style/window_style.dart';

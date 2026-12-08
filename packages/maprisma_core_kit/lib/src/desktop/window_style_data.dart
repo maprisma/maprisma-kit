@@ -69,10 +69,10 @@ String chosenWindowStyle([Map<String, String>? env]) {
   return windowStyles.contains(style) ? style as String : 'solid';
 }
 
-/// `'solid'`, `'transparent'`, or `'glassy'` (with `'follow'` resolved).
-String resolvedWindowStyle([Map<String, String>? env]) {
+/// Resolves `'solid'`, `'transparent'`, or `'glassy'` from already-parsed [settings],
+/// avoiding a file read and JSON decode when `windows.json` has not changed.
+String resolveWindowStyleFromSettings(Map<String, dynamic> settings, [Map<String, String>? env]) {
   env ??= Platform.environment;
-  final settings = readWindowsFile(env);
   final style = windowStyles.contains(settings['style']) ? settings['style'] as String : 'solid';
   if (style != 'follow') return style;
   final omarchy = '${xdgStateHome(env)}/omarchy';
@@ -84,6 +84,10 @@ String resolvedWindowStyle([Map<String, String>? env]) {
   }
   return settings['theme_blur'] == true ? 'glassy' : 'solid';
 }
+
+/// `'solid'`, `'transparent'`, or `'glassy'` (with `'follow'` resolved).
+String resolvedWindowStyle([Map<String, String>? env]) =>
+    resolveWindowStyleFromSettings(readWindowsFile(env), env);
 
 /// Maps a resolved style name (`'solid'`, `'transparent'`, `'glassy'`) to its background alpha.
 double windowAlpha(String resolved) => switch (resolved) {

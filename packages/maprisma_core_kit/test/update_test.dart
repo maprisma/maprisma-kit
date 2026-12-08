@@ -1055,5 +1055,46 @@ void main() {
       expect(seenCmd![1], isNot('/proc/self/exe'));
       expect(seenCmd![1].startsWith('/'), isTrue);
     });
+
+    test('atomicSwapAppImage runs post-write fsync + multi-chunk SHA-256 readback off the calling isolate', () async {
+      final appDir = Directory(p.join(tmp.path, 'AppsOffIsolate'))..createSync();
+      Process.runSync('chmod', ['700', appDir.path]);
+      final appImage = File(p.join(appDir.path, 'Maprisma-Test-0.4.0-x86_64.AppImage'))
+        ..writeAsBytesSync(utf8.encode('old-binary'));
+      Process.runSync('chmod', ['755', appImage.path]);
+
+      // > 3 * 64 KiB + uneven tail to exercise full-chunk and partial-chunk zero-copy hashing.
+      final payload = Uint8List.fromList(List<int>.generate(200 * 1024 + 137, (i) => (i * 31 + 7) & 0xff));
+      final expectedSha = sha256.convert(payload).toString();
+
+      var eventLoopTickedDuringVerify = false;
+      var installingSeen = false;
+
+      await atomicSwapAppImage(
+        appImagePath: appImage.path,
+        expectedSha256: expectedSha,
+        streamBody: (writeChunk) async {
+          for (var offset = 0; offset < payload.length; offset += 16384) {
+            final end = (offset + 16384).clamp(0, payload.length);
+            writeChunk(Uint8List.sublistView(payload, offset, end));
+          }
+        },
+        onVerifying: () {
+          // If fsync + SHA-256 readback ran synchronously on the calling isolate,
+          // this Timer.run would not fire until after onInstalling.
+          Timer.run(() {
+            if (!installingSeen) eventLoopTickedDuringVerify = true;
+          });
+        },
+        onInstalling: () {
+          installingSeen = true;
+        },
+      );
+
+      expect(installingSeen, isTrue);
+      expect(eventLoopTickedDuringVerify, isTrue);
+      expect(appImage.readAsBytesSync(), payload);
+      expect(fileIdentity(appImage.path, noFollow: true)!.mode & 0x1ff, 0x1ed);
+    });
   });
 }

@@ -19,7 +19,7 @@ import '../process/bounded.dart';
 
 /// Filesystem roots used by [desktopLook] and [readDesktopLook] (overridable in tests).
 final class LookPaths {
-  LookPaths({required this.config, this.root = '/', String? state, String? cosmicSystem})
+  LookPaths({required this.config, this.root = '/', String? state, String? cosmicSystem, this.readFile})
     : state = state ?? p.join(p.dirname(config), '.local', 'state'),
       cosmicSystem = cosmicSystem ?? p.join(root, 'usr/share/cosmic');
 
@@ -34,6 +34,9 @@ final class LookPaths {
 
   /// COSMIC's system default directory (normally `/usr/share/cosmic`).
   final String cosmicSystem;
+
+  /// Optional bounded file reader override (defaults to reading regular files from disk).
+  final String? Function(String path, int maxBytes)? readFile;
 }
 
 /// Runs a desktop helper process (`hyprctl`, `gsettings`) and returns its stdout
@@ -133,8 +136,17 @@ final class HyprRounding {
   }
 }
 
+final _pangoSizeRe = RegExp(r',?\s+\d+(\.\d+)?$');
+final _firstNumberRe = RegExp(r'([0-9.]+)');
+final _wordCharRe = RegExp(r'[\w]');
+final _ronHexRe = RegExp(r'^"?#([0-9a-fA-F]{6})(?:[0-9a-fA-F]{2})?"?$');
+final _ronRedRe = RegExp(r'red:\s*([0-9.eE+-]+)');
+final _ronGreenRe = RegExp(r'green:\s*([0-9.eE+-]+)');
+final _ronBlueRe = RegExp(r'blue:\s*([0-9.eE+-]+)');
+final _hex6Re = RegExp(r'^[0-9a-fA-F]{6}$');
+
 /// Strips the trailing size from a Pango font specification (`"Noto Sans  10"`, `"Hack, 10"`).
-String pangoFamily(String font) => font.trim().replaceFirst(RegExp(r',?\s+\d+(\.\d+)?$'), '').trim();
+String pangoFamily(String font) => font.trim().replaceFirst(_pangoSizeRe, '').trim();
 
 /// Parses `hyprctl -j getoption decoration:rounding` JSON into a 0–64 radius, or `null`.
 int? parseHyprRounding(String text) {
@@ -180,9 +192,11 @@ Map<String, dynamic> desktopLook({
 }) {
   final id = desktop ?? detectDesktop(env);
   final pth = paths ?? LookPaths.fromEnv(env);
+  final cosmicDark = id == DesktopId.cosmic ? _cosmicDark(pth) : null;
+  final kdeGlobals = id == DesktopId.kde ? (_readText(pth, p.join(pth.config, 'kdeglobals'), 1024 * 1024) ?? '') : null;
   final colors = switch (id) {
-    DesktopId.cosmic => _cosmicColors(pth),
-    DesktopId.kde => _kdeColors(pth),
+    DesktopId.cosmic => _cosmicColors(pth, dark: cosmicDark),
+    DesktopId.kde => _kdeColorsFromText(kdeGlobals!),
     DesktopId.hyprland => _shellColors(pth),
     DesktopId.other => <String, String>{},
   };
@@ -191,13 +205,13 @@ Map<String, dynamic> desktopLook({
     'desktop': id.name,
     'colors': colors,
     'rounding': switch (id) {
-      DesktopId.cosmic => _cosmicRounding(pth),
+      DesktopId.cosmic => _cosmicRounding(pth, dark: cosmicDark),
       DesktopId.kde => 8,
       DesktopId.hyprland => hyprRounding?.clamp(0, 64),
       DesktopId.other => null,
     },
     'is_dark': bg == null ? null : _isDarkHex(bg),
-    'fonts': desktopFonts(desktop: id, env: env, paths: pth, gtkFonts: gtkFonts),
+    'fonts': _desktopFonts(id, pth, gtkFonts: gtkFonts, kdeGlobals: kdeGlobals),
   };
 }
 
@@ -225,6 +239,15 @@ Map<String, String> desktopFonts({
 }) {
   final id = desktop ?? detectDesktop(env);
   final pth = paths ?? LookPaths.fromEnv(env);
+  return _desktopFonts(id, pth, gtkFonts: gtkFonts);
+}
+
+Map<String, String> _desktopFonts(
+  DesktopId id,
+  LookPaths pth, {
+  (String?, String?)? gtkFonts,
+  String? kdeGlobals,
+}) {
   String? clean(String? v) {
     final t = v?.trim();
     return t == null || t.isEmpty || t.length > 100 ? null : t;
@@ -236,7 +259,7 @@ Map<String, String> desktopFonts({
       _ronFamily(_cosmicConfig(pth, 'com.system76.CosmicTk', 'monospace_font')),
     ),
     DesktopId.kde => () {
-      final text = _readBounded(p.join(pth.config, 'kdeglobals'), 1024 * 1024) ?? '';
+      final text = kdeGlobals ?? (_readText(pth, p.join(pth.config, 'kdeglobals'), 1024 * 1024) ?? '');
       return (
         kdeIniValue(text, 'General', 'font')?.split(',').first,
         kdeIniValue(text, 'General', 'fixed')?.split(',').first,
@@ -309,12 +332,15 @@ String? _readBounded(String path, int maxBytes) {
   }
 }
 
+String? _readText(LookPaths paths, String path, int maxBytes) =>
+    (paths.readFile ?? _readBounded)(path, maxBytes);
+
 // --- COSMIC ----------------------------------------------------------------
 
 String? _cosmicConfig(LookPaths paths, String component, String key) {
   for (final base in [p.join(paths.config, 'cosmic'), paths.cosmicSystem]) {
     for (final version in const ['v2', 'v1']) {
-      final text = _readBounded(p.join(base, component, version, key), 256 * 1024);
+      final text = _readText(paths, p.join(base, component, version, key), 256 * 1024);
       if (text != null) return text;
     }
   }
@@ -324,31 +350,36 @@ String? _cosmicConfig(LookPaths paths, String component, String key) {
 bool _cosmicDark(LookPaths paths) =>
     (_cosmicConfig(paths, 'com.system76.CosmicTheme.Mode', 'is_dark') ?? 'true').trim() != 'false';
 
-Map<String, String> _cosmicColors(LookPaths paths) {
-  final dark = _cosmicDark(paths);
-  final theme = dark ? 'com.system76.CosmicTheme.Dark' : 'com.system76.CosmicTheme.Light';
+Map<String, String> _cosmicColors(LookPaths paths, {bool? dark}) {
+  final isDark = dark ?? _cosmicDark(paths);
+  final theme = isDark ? 'com.system76.CosmicTheme.Dark' : 'com.system76.CosmicTheme.Light';
   String? container(String key, String field) {
     final text = _cosmicConfig(paths, theme, key);
     return text == null ? null : ronColor(ronField(text, field));
   }
 
-  final accent = container('accent', 'base') ?? ronColor(_cosmicConfig(paths, theme, 'accent'));
+  final accentText = _cosmicConfig(paths, theme, 'accent');
+  final accent = accentText == null ? null : (ronColor(ronField(accentText, 'base')) ?? ronColor(accentText));
+  final bgText = _cosmicConfig(paths, theme, 'background');
+  final background = bgText == null ? null : ronColor(ronField(bgText, 'base'));
+  final foreground = bgText == null ? null : ronColor(ronField(bgText, 'on'));
   return {
-    ...(dark ? _darkDefaults : _lightDefaults),
+    ...(isDark ? _darkDefaults : _lightDefaults),
     'accent': accent ?? '#63d0df',
-    'background': ?container('background', 'base'),
-    'foreground': ?container('background', 'on'),
+    'background': ?background,
+    'foreground': ?foreground,
     'green': ?container('success', 'base'),
     'yellow': ?container('warning', 'base'),
     'red': ?container('destructive', 'base'),
   };
 }
 
-int _cosmicRounding(LookPaths paths) {
-  final theme = _cosmicDark(paths) ? 'com.system76.CosmicTheme.Dark' : 'com.system76.CosmicTheme.Light';
+int _cosmicRounding(LookPaths paths, {bool? dark}) {
+  final isDark = dark ?? _cosmicDark(paths);
+  final theme = isDark ? 'com.system76.CosmicTheme.Dark' : 'com.system76.CosmicTheme.Light';
   final radii = _cosmicConfig(paths, theme, 'corner_radii');
   final small = radii == null ? null : ronField(radii, 'radius_s');
-  final first = small == null ? null : RegExp(r'([0-9.]+)').firstMatch(small)?[1];
+  final first = small == null ? null : _firstNumberRe.firstMatch(small)?[1];
   final v = first == null ? null : double.tryParse(first);
   return v == null || !v.isFinite ? 8 : v.clamp(0, 64).round();
 }
@@ -362,7 +393,7 @@ String? ronField(String text, String key) {
       depth++;
     } else if (c == ')' || c == ']') {
       depth--;
-    } else if (depth == 1 && text.startsWith(key, i) && (i == 0 || !RegExp(r'[\w]').hasMatch(text[i - 1]))) {
+    } else if (depth == 1 && text.startsWith(key, i) && (i == 0 || !_wordCharRe.hasMatch(text[i - 1]))) {
       var j = i + key.length;
       while (j < text.length && text[j] == ' ') {
         j++;
@@ -389,15 +420,15 @@ String? ronField(String text, String key) {
 /// Parses a RON color `(red: 0.1, green: ..., blue: ...)` (v1) or `"#RRGGBBAA"` (v2) as `#rrggbb`.
 String? ronColor(String? value) {
   if (value == null) return null;
-  final hexString = RegExp(r'^"?#([0-9a-fA-F]{6})(?:[0-9a-fA-F]{2})?"?$').firstMatch(value.trim());
+  final hexString = _ronHexRe.firstMatch(value.trim());
   if (hexString != null) return '#${hexString[1]!.toLowerCase()}';
-  int? part(String name) {
-    final m = RegExp('$name:\\s*([0-9.eE+-]+)').firstMatch(value);
+  int? part(RegExp re) {
+    final m = re.firstMatch(value);
     final v = m == null ? null : double.tryParse(m[1]!);
     return v == null ? null : (v.clamp(0, 1) * 255).round();
   }
 
-  final r = part('red'), g = part('green'), b = part('blue');
+  final r = part(_ronRedRe), g = part(_ronGreenRe), b = part(_ronBlueRe);
   if (r == null || g == null || b == null) return null;
   String hex(int v) => v.toRadixString(16).padLeft(2, '0');
   return '#${hex(r)}${hex(g)}${hex(b)}';
@@ -406,7 +437,7 @@ String? ronColor(String? value) {
 // --- Hyprland (Maprisma Shell) ---------------------------------------------
 
 Map<String, String> _shellColors(LookPaths paths) {
-  final text = _readBounded(p.join(paths.state, 'maprisma-shell', 'scheme.json'), 256 * 1024);
+  final text = _readText(paths, p.join(paths.state, 'maprisma-shell', 'scheme.json'), 256 * 1024);
   if (text == null) return {};
   Object? data;
   try {
@@ -418,7 +449,7 @@ Map<String, String> _shellColors(LookPaths paths) {
   if (colours is! Map) return {};
   String? c(String key) {
     final v = colours[key];
-    return v is String && RegExp(r'^[0-9a-fA-F]{6}$').hasMatch(v) ? '#${v.toLowerCase()}' : null;
+    return v is String && _hex6Re.hasMatch(v) ? '#${v.toLowerCase()}' : null;
   }
 
   final out = {
@@ -464,8 +495,7 @@ String? kdeColor(String? value) {
   return '#${hex(parts[0]!)}${hex(parts[1]!)}${hex(parts[2]!)}';
 }
 
-Map<String, String> _kdeColors(LookPaths paths) {
-  final text = _readBounded(p.join(paths.config, 'kdeglobals'), 1024 * 1024) ?? '';
+Map<String, String> _kdeColorsFromText(String text) {
   String? c(String group, String key) => kdeColor(kdeIniValue(text, group, key));
   final bg = c('Colors:Window', 'BackgroundNormal');
   return {

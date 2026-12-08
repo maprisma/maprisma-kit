@@ -48,6 +48,12 @@ void main() {
     expect(c.helpers.firstWhere((h) => h.id == 'claude').verified, isTrue);
   });
 
+  test('shippedHelpersCatalog is memoized and parsed only once', () {
+    final first = shippedHelpersCatalog;
+    final second = shippedHelpersCatalog;
+    expect(identical(first.helpers, second.helpers), isTrue);
+  });
+
   test('parseHelpersCatalog filters broken and duplicate entries', () {
     final c = parseHelpersCatalog(_catalogText(3, [
       _entry('good', verified: true),

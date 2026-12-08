@@ -56,6 +56,43 @@ void main() {
       expect(ronColor('"#4DD6C880"'), '#4dd6c8');
       expect(ronColor('"#4DD6"'), isNull);
     });
+
+    test('desktopLook reads each COSMIC config file at most once per call', () {
+      write('.config/cosmic/com.system76.CosmicTheme.Mode/v2/is_dark', 'true');
+      // Raw v1-style accent (no `base:` wrapper) exercises the fallback path without re-reading.
+      write('$dark/v2/accent', '(red: 0.302, green: 0.839, blue: 0.784, alpha: 1.0)');
+      write(
+        '$dark/v2/background',
+        '(my_base: "#000000FF", base: "#1A2234FF", on: "#CDD6EEFF")',
+      );
+      write('$dark/v2/corner_radii', radii);
+      write('.config/cosmic/com.system76.CosmicTk/v2/interface_font', '(family: "Inter")');
+      write('.config/cosmic/com.system76.CosmicTk/v2/monospace_font', '(family: "JetBrains Mono")');
+
+      final reads = <String, int>{};
+      final trackedPaths = LookPaths(
+        config: p.join(home.path, '.config'),
+        state: p.join(home.path, '.local', 'state'),
+        cosmicSystem: p.join(home.path, 'system'),
+        readFile: (path, maxBytes) {
+          reads[path] = (reads[path] ?? 0) + 1;
+          final f = File(path);
+          return f.existsSync() ? f.readAsStringSync() : null;
+        },
+      );
+
+      final look = desktopLook(desktop: DesktopId.cosmic, paths: trackedPaths);
+      final colors = look['colors'] as Map;
+      expect(colors['accent'], '#4dd6c8');
+      expect(colors['background'], '#1a2234');
+      expect(colors['foreground'], '#cdd6ee');
+      expect(look['rounding'], 14);
+      expect(look['fonts'], {'ui': 'Inter', 'mono': 'JetBrains Mono'});
+
+      for (final entry in reads.entries) {
+        expect(entry.value, 1, reason: 'COSMIC file read more than once: ${entry.key}');
+      }
+    });
   });
 
   group('Hyprland & KDE', () {
@@ -131,6 +168,19 @@ void main() {
       expect(look['is_dark'], isFalse);
       expect(look['rounding'], 8);
       expect(look['fonts'], {'ui': 'Noto Sans', 'mono': 'Hack'});
+
+      var kdeReads = 0;
+      final tracked = LookPaths(
+        config: p.join(home.path, '.config'),
+        state: p.join(home.path, '.local', 'state'),
+        readFile: (path, _) {
+          kdeReads++;
+          final f = File(path);
+          return f.existsSync() ? f.readAsStringSync() : null;
+        },
+      );
+      desktopLook(desktop: DesktopId.kde, paths: tracked);
+      expect(kdeReads, 1);
     });
   });
 }

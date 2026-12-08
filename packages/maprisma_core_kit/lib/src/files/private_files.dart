@@ -193,6 +193,44 @@ FileIdentity? fileIdentity(
   }
 }
 
+/// Lightweight stat stamp (`inode`, `device`, `size`, `mtimeSec`, `mtimeNsec`) for cheap change checks.
+typedef FileStatStamp = ({int inode, int device, int size, int mtimeSec, int mtimeNsec});
+
+/// Cheap single-syscall `statx(2)` stamp (`inode`, `device`, `size`, `mtimeSec`, `mtimeNsec`),
+/// or `null` when [path] does not exist or cannot be stated.
+///
+/// Never follows a final symlink when [noFollow] is `true`.
+FileStatStamp? fileStatStamp(String path, {bool noFollow = true}) {
+  if (path.isEmpty || path.contains('\x00')) return null;
+  if (!Platform.isLinux) {
+    try {
+      final s = FileStat.statSync(path);
+      if (s.type == FileSystemEntityType.notFound) return null;
+      return (inode: 0, device: 0, size: s.size, mtimeSec: s.modified.microsecondsSinceEpoch, mtimeNsec: 0);
+    } on Object {
+      return null;
+    }
+  }
+  final libc = _Libc.instance;
+  final name = _text(path);
+  final buffer = _allocate(256);
+  try {
+    final flags = noFollow ? 0x100 : 0;
+    if (libc.statx(-100, name, flags, 0x7ff, buffer) != 0) return null;
+    final b = buffer.asTypedList(256).buffer.asByteData();
+    return (
+      inode: b.getUint64(32, Endian.host),
+      device: b.getUint32(136, Endian.host) << 32 | b.getUint32(140, Endian.host),
+      size: b.getUint64(40, Endian.host),
+      mtimeSec: b.getInt64(112, Endian.host),
+      mtimeNsec: b.getUint32(120, Endian.host),
+    );
+  } finally {
+    libc.free(name.cast());
+    libc.free(buffer.cast());
+  }
+}
+
 /// Whether [path] is executable by the current user (`access(path, X_OK) == 0`).
 bool executableByUser(String path) {
   if (path.isEmpty || path.contains('\x00')) return false;

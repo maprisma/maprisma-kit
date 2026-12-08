@@ -29,6 +29,7 @@ typedef CatalogHelper = ({String id, String name, String command, List<String> a
 typedef HelpersCatalog = ({int version, List<CatalogHelper> helpers});
 
 final _plain = RegExp(r'^[A-Za-z0-9_+][A-Za-z0-9._+-]{0,63}$');
+final _controlChars = RegExp(r'[\x00-\x1f\x7f]');
 
 /// Whether [text] is a plain helper id or command name (no paths, spaces, or leading `-`).
 bool plainHelperName(String text) => _plain.hasMatch(text);
@@ -45,7 +46,7 @@ CatalogHelper? _entry(Object? h) {
   if (argv.first != command) return null;
   if (!stdin || argv.any((a) => a.contains(helperPrompt))) return null; // prompt only on stdin
   final rawName = h['name'];
-  var name = rawName is String ? rawName.replaceAll(RegExp(r'[\x00-\x1f\x7f]'), '').trim() : '';
+  var name = rawName is String ? rawName.replaceAll(_controlChars, '').trim() : '';
   if (name.isEmpty) name = id;
   if (name.length > 64) name = name.substring(0, 64);
   return (id: id, name: name, command: command, argv: List.unmodifiable(argv), stdin: stdin, verified: h['verified'] == true);
@@ -73,8 +74,10 @@ HelpersCatalog? parseHelpersCatalog(String text) {
 HelpersCatalog pickHelpersCatalog(HelpersCatalog? system, HelpersCatalog shipped) =>
     system != null && system.version >= shipped.version ? system : shipped;
 
-/// The built-in fallback catalog shipped with `maprisma_core_kit`.
-HelpersCatalog get shippedHelpersCatalog => parseHelpersCatalog(shippedHelpersJson)!;
+final HelpersCatalog _shippedHelpersCatalog = parseHelpersCatalog(shippedHelpersJson)!;
+
+/// The built-in fallback catalog shipped with `maprisma_core_kit` (parsed once and memoized).
+HelpersCatalog get shippedHelpersCatalog => _shippedHelpersCatalog;
 
 (String, DateTime, int, HelpersCatalog?)? _cached;
 

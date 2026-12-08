@@ -156,18 +156,46 @@ final class WindowSizeKeeper {
   return (x, y);
 }
 
-/// From `hyprctl -j clients`: where [processId]'s window is when floating and not fullscreen; `null` otherwise.
-(int, int)? hyprPosition(String clientsJson, int processId) {
-  if (hyprNotUsers(clientsJson, processId) != false) return null;
-  for (final client in jsonDecode(clientsJson) as List) {
+typedef _HyprClientInfo = ({bool notUsers, (int, int)? at, (int, int)? size});
+
+_HyprClientInfo? _parseHyprClient(
+  String clientsJson,
+  int processId, [
+  Object? Function(String) decode = jsonDecode,
+]) {
+  final Object? list;
+  try {
+    list = decode(clientsJson);
+  } on FormatException {
+    return null;
+  }
+  if (list is! List) return null;
+  for (final client in list) {
     if (client is Map && client['pid'] == processId) {
-      final at = client['at'];
-      if (at is List && at.length == 2 && at[0] is int && at[1] is int) {
-        return (at[0] as int, at[1] as int);
+      final fullscreen = client['fullscreen'];
+      final notUsers =
+          client['floating'] != true || (fullscreen is num && fullscreen != 0) || fullscreen == true;
+      (int, int)? at;
+      final rawAt = client['at'];
+      if (rawAt is List && rawAt.length == 2 && rawAt[0] is int && rawAt[1] is int) {
+        at = (rawAt[0] as int, rawAt[1] as int);
       }
+      (int, int)? size;
+      final rawSize = client['size'];
+      if (rawSize is List && rawSize.length == 2 && rawSize[0] is int && rawSize[1] is int) {
+        size = (rawSize[0] as int, rawSize[1] as int);
+      }
+      return (notUsers: notUsers, at: at, size: size);
     }
   }
   return null;
+}
+
+/// From `hyprctl -j clients`: where [processId]'s window is when floating and not fullscreen; `null` otherwise.
+(int, int)? hyprPosition(String clientsJson, int processId) {
+  final info = _parseHyprClient(clientsJson, processId);
+  if (info == null || info.notUsers) return null;
+  return info.at;
 }
 
 /// From `hyprctl -j monitors`: whether a window at [position] with [size] keeps at least
@@ -203,24 +231,32 @@ final class WindowPlaceKeeper {
   WindowPlaceKeeper({
     required (int, int)? saved,
     required this.save,
-    this.every = const Duration(seconds: 2),
+    this.every = const Duration(seconds: 10),
     Map<String, String>? environment,
     Future<ProcessResult> Function(List<String> args)? run,
     int? processId,
+    Object? Function(String)? decodeJson,
+    Duration restoreDelay = const Duration(milliseconds: 50),
   }) : _saved = saved,
        _env = environment ?? Platform.environment,
        _run = run ?? _hyprctl,
-       _pid = processId ?? pid;
+       _pid = processId ?? pid,
+       _decode = decodeJson ?? jsonDecode,
+       _restoreDelay = restoreDelay;
 
   final Future<void> Function(int x, int y) save;
   final Duration every;
   final Map<String, String> _env;
   final Future<ProcessResult> Function(List<String> args) _run;
   final int _pid;
+  final Object? Function(String) _decode;
+  final Duration _restoreDelay;
   (int, int)? _saved;
   Timer? _timer;
+  bool _started = false;
   bool _shown = true;
   bool _sampling = false; // one sample at a time (a slow hyprctl or save never overlaps the next)
+  Future<void>? _inFlightSample;
   bool _disposed = false; // nothing is saved or moved after dispose
 
   bool get active =>
@@ -235,42 +271,79 @@ final class WindowPlaceKeeper {
     }
   }
 
-  /// Restores the saved position at startup and begins periodic sampling while shown.
-  void start() {
-    if (!active) return;
-    unawaited(restore());
+  void _startTimer() {
+    if (_disposed || _timer != null) return;
     _timer = Timer.periodic(every, (_) {
       if (_shown) unawaited(sample());
     });
   }
 
-  /// Stops sampling while hidden and restores position when shown again.
+  void _stopTimer() {
+    _timer?.cancel();
+    _timer = null;
+  }
+
+  /// Restores the saved position at startup and begins periodic sampling while shown.
+  /// Idempotent: subsequent calls after the first do not create additional timers.
+  void start() {
+    if (!active || _disposed || _started) return;
+    _started = true;
+    unawaited(restore());
+    if (_shown) _startTimer();
+  }
+
+  /// Cancels periodic sampling while hidden/paused/detached, samples on hide/close/inactive
+  /// transitions so the final position is saved, and restarts sampling + restores when shown again.
   void lifecycle(AppLifecycleStateName state) {
-    if (!active) return;
-    final shown = state != AppLifecycleStateName.hidden && state != AppLifecycleStateName.paused;
-    if (shown && !_shown) unawaited(restore());
-    _shown = shown;
+    if (!active || _disposed) return;
+    final shown =
+        state != AppLifecycleStateName.hidden &&
+        state != AppLifecycleStateName.paused &&
+        state != AppLifecycleStateName.detached;
+    if (!shown) {
+      _stopTimer();
+      if (_shown) unawaited(sample());
+      _shown = false;
+    } else if (!_shown) {
+      _shown = true;
+      unawaited(restore());
+      if (_started) _startTimer();
+    } else if (state == AppLifecycleStateName.inactive) {
+      unawaited(sample());
+    }
+  }
+
+  /// Samples the current floating position immediately (e.g. before closing the window).
+  Future<void> flush() async {
+    if (!active || _disposed) return;
+    await (_inFlightSample ?? sample());
   }
 
   /// Samples the current floating position and saves it when changed.
   Future<void> sample() async {
     if (_sampling || _disposed) return;
     _sampling = true;
-    try {
-      final clients = await _ask(['-j', 'clients']);
-      if (clients == null || _disposed) return;
-      final at = hyprPosition(clients, _pid);
-      if (at == null || at == _saved) return;
-      final before = _saved;
-      _saved = at;
+    final run = () async {
       try {
-        await save(at.$1, at.$2);
-      } on Object {
-        _saved = before; // not saved: the next sample tries again (never an unhandled error)
+        final clients = await _ask(['-j', 'clients']);
+        if (clients == null || _disposed) return;
+        final info = _parseHyprClient(clients, _pid, _decode);
+        final at = (info == null || info.notUsers) ? null : info.at;
+        if (at == null || at == _saved) return;
+        final before = _saved;
+        _saved = at;
+        try {
+          await save(at.$1, at.$2);
+        } on Object {
+          _saved = before; // not saved: the next sample tries again (never an unhandled error)
+        }
+      } finally {
+        _sampling = false;
+        _inFlightSample = null;
       }
-    } finally {
-      _sampling = false;
-    }
+    }();
+    _inFlightSample = run;
+    await run;
   }
 
   /// Polls `hyprctl -j clients` until mapped (up to 3 s) and moves the window back to its saved position.
@@ -278,14 +351,15 @@ final class WindowPlaceKeeper {
     final place = _saved;
     if (place == null) return;
     for (var i = 0; i < 60; i++) {
-      await Future<void>.delayed(const Duration(milliseconds: 50));
+      await Future<void>.delayed(_restoreDelay);
       if (_disposed) return;
       final clients = await _ask(['-j', 'clients']);
       if (clients == null || _disposed) return;
-      if (hyprNotUsers(clients, _pid) == null) continue;
-      if (hyprNotUsers(clients, _pid) == true) return;
-      final size = _sizeOf(clients);
-      if (hyprPosition(clients, _pid) == place || size == null) return;
+      final info = _parseHyprClient(clients, _pid, _decode);
+      if (info == null) continue;
+      if (info.notUsers) return;
+      final size = info.size;
+      if (info.at == place || size == null) return;
       final monitors = await _ask(['-j', 'monitors']);
       if (_disposed) return;
       if (monitors != null && onAMonitor(monitors, place, size)) {
@@ -298,26 +372,9 @@ final class WindowPlaceKeeper {
     }
   }
 
-  (int, int)? _sizeOf(String clientsJson) {
-    final Object? list;
-    try {
-      list = jsonDecode(clientsJson);
-    } on FormatException {
-      return null;
-    }
-    if (list is! List) return null;
-    for (final client in list) {
-      if (client is Map && client['pid'] == _pid && client['size'] is List) {
-        final s = client['size'] as List;
-        if (s.length == 2 && s[0] is int && s[1] is int) return (s[0] as int, s[1] as int);
-      }
-    }
-    return null;
-  }
-
   void dispose() {
     _disposed = true;
-    _timer?.cancel();
+    _stopTimer();
   }
 }
 
@@ -325,7 +382,7 @@ final class WindowPlaceKeeper {
 const _maxHyprctlBytes = 4 * 1024 * 1024;
 
 /// `hyprctl [args]` bounded in bytes and time ([readBoundedText]: killed when a bound is hit, so
-/// a stalled `hyprctl` never piles up behind the 2-second sampling), as a [ProcessResult].
+/// a stalled `hyprctl` never piles up behind periodic sampling), as a [ProcessResult].
 Future<ProcessResult> _hyprctl(List<String> args) async {
   final out = await readBoundedText(
     ['hyprctl', ...args],
@@ -353,22 +410,7 @@ Future<bool> hyprlandSizeNotUsers({
 }
 
 /// From `hyprctl -j clients`: whether [processId]'s window is tiled or fullscreen; `null` if unlisted.
-bool? hyprNotUsers(String clientsJson, int processId) {
-  Object? list;
-  try {
-    list = jsonDecode(clientsJson);
-  } on FormatException {
-    return null;
-  }
-  if (list is! List) return null;
-  for (final client in list) {
-    if (client is Map && client['pid'] == processId) {
-      final fullscreen = client['fullscreen'];
-      return client['floating'] != true || (fullscreen is num && fullscreen != 0) || fullscreen == true;
-    }
-  }
-  return null;
-}
+bool? hyprNotUsers(String clientsJson, int processId) => _parseHyprClient(clientsJson, processId)?.notUsers;
 
 bool _hyprlandDesktop(Map<String, String> env) {
   final forced = (env['MAPRISMA_DESKTOP'] ?? '').trim().toLowerCase();
