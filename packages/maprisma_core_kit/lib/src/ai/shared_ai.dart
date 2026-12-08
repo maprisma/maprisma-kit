@@ -205,11 +205,20 @@ const _modelFlags = {'-m', '--model', '-hf', '-hfr', '--hf-repo', '-mu', '--mode
 const _aliasFlags = {'-a', '--alias'};
 
 /// A usable flag value: not empty or blank, and no flag itself.
-bool _modelValue(Object? v) => v is String && v.trim().isNotEmpty && !v.startsWith('-');
+bool _modelValue(Object? v) {
+  if (v is! String) return false;
+  final t = v.trim();
+  return t.isNotEmpty && !t.startsWith('-');
+}
 
-/// A built-in model shortcut (`--gpt-oss-20b-default`, `--fim-qwen-1.5b-default`, …); not
-/// `--spec-default`, which only turns on speculative decoding.
-bool _shortcutFlag(String a) => a.startsWith('--') && a.endsWith('-default') && a != '--spec-default';
+/// A built-in model shortcut (`--gpt-oss-20b-default`, `--fim-qwen-1.5b-default`,
+/// `--fim-qwen-7b-spec`, …); not `--spec-default`, which only turns on speculative decoding.
+bool _shortcutFlag(String a) {
+  if (!a.startsWith('--') || a == '--spec-default') return false;
+  final stem = a.substring(2);
+  if (stem.endsWith('-default')) return stem.length > '-default'.length;
+  return stem.startsWith('fim-') && stem.endsWith('-spec');
+}
 
 /// Whether `args` names a model: a model flag followed by a usable value, the
 /// `--model=<value>` form, or a built-in `--…-default` shortcut. An argument that is the value of

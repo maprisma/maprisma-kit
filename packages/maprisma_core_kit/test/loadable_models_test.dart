@@ -174,4 +174,13 @@ void main() {
       expect(read('LLAMA_ARG_PORT=1\n'), isNull);
     });
   });
+
+  test('shortcut and value edge cases', () {
+    Map<String, dynamic> row(List args) => {'source': 'preset', 'status': {'value': 'unloaded', 'args': args}};
+    expect(localServerModelLoadable(row(['llama-server', '--fim-qwen-7b-spec'])), isTrue);
+    expect(localServerModelLoadable(row(['llama-server', '--default'])), isFalse);
+    expect(localServerModelLoadable(row(['llama-server', '---default'])), isFalse);
+    expect(localServerModelLoadable(row(['llama-server', '--model', ' --ctx-size'])), isFalse);
+    expect(localServerModelLoadable(row(['llama-server', '--model= -x'])), isFalse);
+  });
 }
