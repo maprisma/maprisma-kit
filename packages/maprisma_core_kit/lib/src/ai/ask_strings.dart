@@ -39,6 +39,7 @@ const askTemplates = <String>[
   'the answer is too long',
   'the answer file is not a regular file within the size limit',
   'no answer',
+  '{0} gave no answer: {1}',
   'too large',
   'exit {0}',
   'Ollama is not running',
@@ -81,6 +82,7 @@ final askCatalog = Map<String, Map<String, String>>.unmodifiable({
     'the answer file is not a regular file within the size limit':
         'die Antwortdatei ist keine reguläre Datei innerhalb des Größenlimits',
     'no answer': 'keine Antwort',
+    '{0} gave no answer: {1}': '{0} gab keine Antwort: {1}',
     'too large': 'zu groß',
     'exit {0}': 'Exit {0}',
     'Ollama is not running': 'Ollama läuft nicht',
@@ -123,6 +125,7 @@ final askCatalog = Map<String, Map<String, String>>.unmodifiable({
     'the answer file is not a regular file within the size limit':
         'le fichier de réponse n’est pas un fichier régulier dans la limite de taille',
     'no answer': 'aucune réponse',
+    '{0} gave no answer: {1}': '{0} n’a pas répondu : {1}',
     'too large': 'trop volumineux',
     'exit {0}': 'code {0}',
     'Ollama is not running': 'Ollama ne fonctionne pas',
@@ -165,6 +168,7 @@ final askCatalog = Map<String, Map<String, String>>.unmodifiable({
     'the answer file is not a regular file within the size limit':
         'el archivo de respuesta no es un archivo normal dentro del límite de tamaño',
     'no answer': 'sin respuesta',
+    '{0} gave no answer: {1}': '{0} no dio respuesta: {1}',
     'too large': 'demasiado grande',
     'exit {0}': 'salida {0}',
     'Ollama is not running': 'Ollama no está en ejecución',
@@ -207,6 +211,7 @@ final askCatalog = Map<String, Map<String, String>>.unmodifiable({
     'the answer file is not a regular file within the size limit':
         'il file di risposta non è un file regolare entro il limite di dimensione',
     'no answer': 'nessuna risposta',
+    '{0} gave no answer: {1}': '{0} non ha risposto: {1}',
     'too large': 'troppo grande',
     'exit {0}': 'uscita {0}',
     'Ollama is not running': 'Ollama non è in esecuzione',
@@ -249,6 +254,7 @@ final askCatalog = Map<String, Map<String, String>>.unmodifiable({
     'the answer file is not a regular file within the size limit':
         'o arquivo de resposta não é um arquivo regular dentro do limite de tamanho',
     'no answer': 'sem resposta',
+    '{0} gave no answer: {1}': '{0} não respondeu: {1}',
     'too large': 'grande demais',
     'exit {0}': 'saída {0}',
     'Ollama is not running': 'O Ollama não está em execução',
@@ -291,6 +297,7 @@ final askCatalog = Map<String, Map<String, String>>.unmodifiable({
     'the answer file is not a regular file within the size limit':
         'het antwoordbestand is geen normaal bestand binnen de groottelimiet',
     'no answer': 'geen antwoord',
+    '{0} gave no answer: {1}': '{0} gaf geen antwoord: {1}',
     'too large': 'te groot',
     'exit {0}': 'exit {0}',
     'Ollama is not running': 'Ollama draait niet',
@@ -333,6 +340,7 @@ final askCatalog = Map<String, Map<String, String>>.unmodifiable({
     'the answer file is not a regular file within the size limit':
         'plik odpowiedzi nie jest zwykłym plikiem w limicie rozmiaru',
     'no answer': 'brak odpowiedzi',
+    '{0} gave no answer: {1}': '{0} nie udzielił odpowiedzi: {1}',
     'too large': 'za duże',
     'exit {0}': 'kod {0}',
     'Ollama is not running': 'Ollama nie działa',

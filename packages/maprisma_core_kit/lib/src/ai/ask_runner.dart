@@ -466,13 +466,18 @@ class AskRunner implements AskRunnerApi {
       throw AskError(_format('port {0} is not your model server: not used', [port]));
     }
     if (trusted != true) {
-      throw HelperUnavailable(_format('{0} is not running', [server.label]), helperId: '${server.idPrefix}:$model');
+      throw HelperUnavailable(
+        server.label,
+        message: _format('{0} is not running', [server.label]),
+        helperId: '${server.idPrefix}:$model',
+      );
     }
 
     if (server.isOllama && rejectOllamaCloud) {
       if (ollamaCloudName(model)) {
         throw HelperNotLocal(
-          _format('Ollama runs this model in the cloud: {0} does not use it.', [appName]),
+          'Ollama · $model',
+          message: _format('Ollama runs this model in the cloud: {0} does not use it.', [appName]),
           helperId: 'ollama:$model',
         );
       }
@@ -490,7 +495,8 @@ class AskRunner implements AskRunnerApi {
       if (_cancelled) throw AskError(_format('cancelled', const []));
       if (!ollamaShowIsLocal(model, show)) {
         throw HelperNotLocal(
-          _format('Ollama runs this model in the cloud: {0} does not use it.', [appName]),
+          'Ollama · $model',
+          message: _format('Ollama runs this model in the cloud: {0} does not use it.', [appName]),
           helperId: 'ollama:$model',
         );
       }
@@ -670,10 +676,13 @@ class AskRunner implements AskRunnerApi {
       return;
     }
     if (m.port == ollamaPort || m.provider.toLowerCase().contains('ollama')) {
-      throw HelperUnavailable(_format('Ollama is not running', const []));
+      throw HelperUnavailable('Ollama', message: _format('Ollama is not running', const []));
     }
     final host = m.host.contains(':') ? '[${m.host}]' : m.host;
-    throw HelperUnavailable(_format('the model server at {0} is not running', ['$host:${m.port}']));
+    throw HelperUnavailable(
+      '$host:${m.port}',
+      message: _format('the model server at {0} is not running', ['$host:${m.port}']),
+    );
   }
 
   Future<String> _runHelper(
@@ -689,7 +698,9 @@ class AskRunner implements AskRunnerApi {
       throw AskError(_format('setsid and prlimit (util-linux) are needed', const []));
     }
     final binary = await findHelperCommand(helper.argv.first, home, environment);
-    if (binary == null) throw HelperUnavailable(_format('not installed', const []), helperId: helper.id);
+    if (binary == null) {
+      throw HelperUnavailable(helper.name, message: _format('not installed', const []), helperId: helper.id);
+    }
     final catalog = helper.catalog;
     final usesAnswerFile = catalog == null && helper.argv.contains('{answer}');
     final work = createPrivateTempDirectory(prefix: tempPrefix).path;
@@ -811,7 +822,7 @@ class AskRunner implements AskRunnerApi {
             try {
               catalogAskAnswer(catalog, rawOut);
             } on StateError catch (e) {
-              throw AskError(e.message);
+              throw AskError(_format('{0} gave no answer: {1}', [helper.name, e.message]));
             } on FormatException {
               // Fall through to stderr / exit code below.
             }
@@ -836,9 +847,9 @@ class AskRunner implements AskRunnerApi {
         try {
           text = catalogAskAnswer(catalog, text);
         } on StateError catch (e) {
-          throw AskError(e.message);
+          throw AskError(_format('{0} gave no answer: {1}', [helper.name, e.message]));
         } on FormatException {
-          throw AskError(_format('no answer', const []));
+          throw AskError(_format('{0} gave no answer: {1}', [helper.name, 'no result']));
         }
       }
       return text;

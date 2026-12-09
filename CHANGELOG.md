@@ -5,6 +5,12 @@ All notable changes to `maprisma-kit` (`maprisma_core_kit` and `maprisma_ui`) ar
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.8.2] - 2026-12-09
+
+### Changed
+- `HelperUnavailable`, `HelperNotLocal`, and `HelperChanged` expose `.helper` (display name of the helper) with default messages matching Chords (`<helper> is not available`, `the AI helper changed to <helper>`).
+- `AskRunner` formats catalog answer errors with helper name (`{0} gave no answer: {1}` in all 8 languages).
+
 ## [0.8.1] - 2026-12-09
 
 ### Fixed

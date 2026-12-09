@@ -30,19 +30,39 @@ class AskError implements Exception, MaprismaErrorLike {
 
 /// The chosen helper is not installed, not signed in, or its model server is not running.
 class HelperUnavailable extends AskError {
-  HelperUnavailable(super.message, {this.helperId = '', super.code = 'helper_unavailable'});
+  HelperUnavailable(
+    this.helper, {
+    String? message,
+    this.helperId = '',
+    super.code = 'helper_unavailable',
+  }) : super(message ?? '$helper is not available');
+
+  /// Display name of the unavailable helper.
+  final String helper;
 
   final String helperId;
 }
 
 /// A helper or model (such as an Ollama cloud model) is not local when a local-only policy applies.
 class HelperNotLocal extends HelperUnavailable {
-  HelperNotLocal(super.message, {super.helperId, super.code = 'helper_not_local'});
+  HelperNotLocal(
+    super.helper, {
+    super.message,
+    super.helperId,
+    super.code = 'helper_not_local',
+  });
 }
 
 /// The active helper or model changed mid-session.
 class HelperChanged extends AskError {
-  HelperChanged(super.message, {super.code = 'helper_changed'});
+  HelperChanged(
+    this.helper, {
+    String? message,
+    super.code = 'helper_changed',
+  }) : super(message ?? 'the AI helper changed to $helper');
+
+  /// Display name of the helper that would now be used.
+  final String helper;
 }
 
 /// One CLI helper: how it runs without tools, how sign-in is recognised, and optional jail/web config.
