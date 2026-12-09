@@ -349,6 +349,7 @@ class AskRunner implements AskRunnerApi {
 
   Process? _running;
   Socket? _activeSocket;
+  Completer<void>? _drainCancel;
   AskSession? _session;
   var _busy = false;
 
@@ -383,6 +384,8 @@ class AskRunner implements AskRunnerApi {
     if (proc != null) _killGroup(proc);
     _activeSocket?.destroy();
     _activeSocket = null;
+    final dc = _drainCancel;
+    if (dc != null && !dc.isCompleted) dc.complete();
   }
 
   static void _killGroup(Process proc) {
@@ -526,7 +529,11 @@ class AskRunner implements AskRunnerApi {
             if (jsonSchema != null)
               'response_format': {
                 'type': 'json_schema',
-                'json_schema': {'name': jsonSchemaName, 'strict': true, 'schema': jsonSchema},
+                'json_schema': {
+                  'name': _schemaNameRe.hasMatch(jsonSchemaName) ? jsonSchemaName : 'answer',
+                  'strict': true,
+                  'schema': jsonSchema,
+                },
               },
             'messages': [
               {'role': 'user', 'content': prompt},
@@ -550,9 +557,10 @@ class AskRunner implements AskRunnerApi {
         s.destroy();
         throw AskError(_format('port {0} is not your model server: not used', [port]));
       }
+      socket = _activeSocket = s;
       if (verifyPeer != null) {
         try {
-          await verifyPeer!(s, port);
+          await verifyPeer!(s, port).timeout(const Duration(seconds: 5));
         } on AskError {
           s.destroy();
           rethrow;
@@ -565,7 +573,6 @@ class AskRunner implements AskRunnerApi {
           throw AskError(_format('cancelled', const []));
         }
       }
-      socket = _activeSocket = s;
       s.add([...utf8.encode(head), ...data]);
       await () async {
         await for (final chunk in s) {
@@ -836,14 +843,26 @@ class AskRunner implements AskRunnerApi {
       // Kill any descendant left in the helper's process group so holding stdout cannot stall us.
       killProcessGroup(proc.pid, 9);
       final remaining = timeout - sw.elapsed;
+      final drainCancel = _drainCancel = Completer<void>();
       var drainTimedOut = false;
-      await Future.wait([outDone, errDone]).timeout(
-        remaining > Duration.zero ? remaining : Duration.zero,
-        onTimeout: () {
-          drainTimedOut = true;
-          return const <void>[];
-        },
-      );
+      try {
+        await Future.any<void>([
+          Future.wait([outDone, errDone]).then((_) {}),
+          drainCancel.future,
+        ]).timeout(
+          remaining > Duration.zero ? remaining : Duration.zero,
+          onTimeout: () {
+            drainTimedOut = true;
+          },
+        );
+      } finally {
+        if (identical(_drainCancel, drainCancel)) _drainCancel = null;
+      }
+      if (_cancelled) {
+        unawaited(outSub.cancel().catchError((_) {}));
+        unawaited(errSub.cancel().catchError((_) {}));
+        throw AskError(_format('cancelled', const []));
+      }
       if (drainTimedOut) {
         unawaited(outSub.cancel().catchError((_) {}));
         unawaited(errSub.cancel().catchError((_) {}));
@@ -900,6 +919,8 @@ class AskRunner implements AskRunnerApi {
       await removeWork(work);
     }
   }
+
+  static final _schemaNameRe = RegExp(r'^[A-Za-z0-9_-]{1,64}$');
 
   static int _fileSize(String path) {
     final type = FileSystemEntity.typeSync(path, followLinks: false);
