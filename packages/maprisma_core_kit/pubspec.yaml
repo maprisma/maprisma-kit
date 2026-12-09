@@ -1,7 +1,7 @@
 name: maprisma_core_kit
 description: Pure-Dart shared primitives for the Maprisma Linux desktop app family (files, net, process, desktop, ai, screenshot, i18n, update).
 publish_to: none
-version: 0.8.5
+version: 0.8.6
 
 environment:
   sdk: ^3.9.0

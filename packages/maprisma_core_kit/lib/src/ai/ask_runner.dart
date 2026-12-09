@@ -563,9 +563,11 @@ class AskRunner implements AskRunnerApi {
           await verifyPeer!(s, port).timeout(const Duration(seconds: 5));
         } on AskError {
           s.destroy();
+          if (_cancelled) throw AskError(_format('cancelled', const []));
           rethrow;
         } on Object catch (e) {
           s.destroy();
+          if (_cancelled) throw AskError(_format('cancelled', const []));
           throw AskError('$e');
         }
         if (_cancelled) {
@@ -844,6 +846,7 @@ class AskRunner implements AskRunnerApi {
       killProcessGroup(proc.pid, 9);
       final remaining = timeout - sw.elapsed;
       final drainCancel = _drainCancel = Completer<void>();
+      if (_cancelled) drainCancel.complete();
       var drainTimedOut = false;
       try {
         await Future.any<void>([
