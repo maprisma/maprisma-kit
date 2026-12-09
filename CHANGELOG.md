@@ -5,6 +5,15 @@ All notable changes to `maprisma-kit` (`maprisma_core_kit` and `maprisma_ui`) ar
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.0] - 2026-12-09
+
+### Added
+- **`WindowChannelApi` (`maprisma_ui`, `window.dart`)**: interface of the runner window channel (`setHandler`, `call`, `invoke`, `close`, `hide`, `quit`, `present`, `ready`, `resize`, `maximize`, `title`, `busy`, `keep`, `guard`, `titlebar`, `setHeaderColors`, `geometry`, `maximized`). `WindowChannel` implements it and is otherwise unchanged (source-compatible).
+- **`AppWindowEvents`**: owns the channel's one handler. Streams for the runners' fire-and-forget calls (`open` words, `shown`, `hidden`, `focus`, `blur`, `focusChanges`, `closing`, `dragMotion` → `Offset`, `dragLeave`, `drop` → `WindowDrop {type, data, isUriList}`), delivered synchronously; request callbacks `onBusy` (`FutureOr<bool>`, `false` when unset), `onCloseRequest` (awaited; unset: `close()`), `onQuitRequest` (awaited; `quit-now` is always sent afterwards, also when unset or when it throws) and `onOther(MethodCall)` for app methods (mail `check`, radio `control`); an unknown method without `onOther` throws `MissingPluginException` (never swallowed). Method names and argument shapes match the runners of Price Watch, Mail, Chords, Radio, Settings, Theme, Playground, My Apps and AI Monitor.
+- **Window controllers**, extracted from the identical code in Price Watch / Chords / Mail / Radio `app.dart`: `WindowSizeController` (`WindowSizeKeeper` over `geometry`, `didChangeMetrics`, `flush()`, static `restore(window, saved)`, key default `window_size`, `tilingAppId` / `tiled` / `notUsers`), `WindowPlaceController` (Hyprland `WindowPlaceKeeper` + lifecycle, key default `window_position`, injectable keeper factory), `LookRefresher` (desktop look re-read on a timer, on a brightness change and on `resumed` with 2 s cooling; JSON-equal looks ignored, a failed read keeps the old look; owns the `WindowStyleWatcher` when it has a timer), `TitlebarSync` (`titlebar(dark)` from the app theme, or with `colors: true` the header bar in `surface` / `onSurface` / `outlineVariant`). Settings through `read(key)` / `write(key, value)` callbacks.
+- **`UpdaterStarter` (`maprisma_ui`, `update.dart`)**: uses a given updater or creates its own; starts only its own, only with an explicit `startUpdater: true` (default `false`) and never under `FLUTTER_TEST`; disposes only its own.
+- **`package:maprisma_ui/testing.dart`**: `FakeWindowChannel`, an in-memory `WindowChannelApi` (only `flutter/services`): records calls (same method names and arguments as `WindowChannel`), answers `geometry` / `maximized` / other invokes from fields, `send()` pushes runner methods to the handler.
+
 ## [0.5.1] - 2026-12-09
 
 ### Added

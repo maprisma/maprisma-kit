@@ -28,7 +28,9 @@ Depends on `flutter` and `maprisma_core_kit`. Widgets read corner radii and opti
 | Barrel | Contents |
 | --- | --- |
 | `package:maprisma_ui/window_style.dart` | Re-exports `window_style_data.dart` + `WindowStyleWatcher` (`ValueNotifier<double>`) + `withWindowAlpha(ThemeData, double)`. |
-| `package:maprisma_ui/window.dart` | `EscFallback` & `escStep` (rule 5a), `window_size.dart` (re-exports keepers + `AppLifecycleStateMapping`), `WindowChannel` (parameterized Linux runner `MethodChannel` wrapper) & `colorToHex`. |
+| `package:maprisma_ui/window.dart` | `EscFallback` & `escStep` (rule 5a), `window_size.dart` (re-exports keepers + `AppLifecycleStateMapping`), `WindowChannelApi` + `WindowChannel` (parameterized Linux runner `MethodChannel` wrapper) & `colorToHex`, `AppWindowEvents` (runner-to-Dart calls), `WindowSizeController`, `WindowPlaceController`, `LookRefresher`, `TitlebarSync` (0.6.0). |
+| `package:maprisma_ui/update.dart` | The core kit's `update.dart` + clock, `UpdateHeaderButton` & co., `UpdaterStarter` (0.6.0). |
+| `package:maprisma_ui/testing.dart` | Tests only: `FakeWindowChannel` (in-memory `WindowChannelApi`). |
 | `package:maprisma_ui/settings.dart` | COSMIC-style `SettingsMetrics`, `pageTitleStyle`, `SettingsTitle`, `SettingsPage`, `SettingsSection`, `SettingsItem` (`SettingsRow`), `SettingsToggle`, `SettingsChoice`, `SettingsSlider`, `MaprismaStyleExtension`. |
 | `package:maprisma_ui/controls.dart` | `SectionTitle`, `Hint`, `TabIntro`, `FoldCard`, `MaprismaStyleExtension`. |
 | `package:maprisma_ui/voice.dart` | Re-exports `voice_input.dart` + `MicButton`, `insertDictatedText`, `AuraRing`, `AuraPalette`, `AuraRingPainter`, `oklchOf`, `oklchColor`. |
@@ -88,6 +90,45 @@ late final _shots = F12Screenshots(
 ```
 
 Same picture, dialog and snack bars as the Chords / Mail / Price Watch copies (the texts come from the kit's catalog, the Chords / Price Watch wording); "The window drew nothing." no longer shows a "Bad state:" prefix.
+
+## Window events and controllers (0.6.0)
+
+`AppWindowEvents(window)` owns the window channel's one handler (`window` is any `WindowChannelApi`: `WindowChannel('maprisma-<app>/window')`, or `FakeWindowChannel` in tests). The runners' methods:
+
+| Runner sends | Dart side | Answer |
+| --- | --- | --- |
+| `open` (list of words) | `open` stream (`List<String>`) | `null` |
+| `shown`, `hidden`, `closing`, `dragLeave` | streams of the same name | `null` |
+| `focus` / `blur` | `focus` / `blur` streams, `focusChanges` (`true` / `false`) | `null` |
+| `dragMotion` (`[x, y]`), `drop` (`{type, data}`) | `dragMotion` (`Offset`), `drop` (`WindowDrop`) | `null` |
+| `busy` | `onBusy` (`FutureOr<bool>`) | its value, `false` when unset |
+| `close-request` | awaits `onCloseRequest` | unset: `window.close()` |
+| `quit-request` | awaits `onQuitRequest` | then always `quit-now` (also unset / on error) |
+| anything else (mail `check`, radio `control`, …) | `onOther(MethodCall)` | its value; unset: `MissingPluginException` |
+
+Stream events are delivered synchronously (as the apps' old callbacks). `dispose()` removes the handler unless a newer `AppWindowEvents` on the same channel object took it over.
+
+The window shell is a set of small controllers; an app uses those it needs. Settings go through callbacks (`read(key)`, `write(key, value)`, sync or async) and the keys are parameters:
+
+```dart
+final window = WindowChannel('maprisma-price-watch/window');
+// main(): the saved size before the first frame
+unawaited(WindowSizeController.restore(window, settings['window_size']));
+
+late final events = AppWindowEvents(window, onCloseRequest: () async {
+  await size.flush();          // a resize right before closing is saved first
+  await window.close();
+});
+late final size = WindowSizeController(window: window, read: store.get, write: store.set,
+    tilingAppId: 'com.maprisma.PriceWatch')..start();               // key 'window_size'
+late final place = WindowPlaceController(read: store.get, write: store.set)..start(); // Hyprland, 'window_position'
+late final titlebar = TitlebarSync(window: window, theme: (platform) => theme(platform, 12)); // colors: true for header colours
+late final looks = LookRefresher(read: readLook, initial: look, every: const Duration(seconds: 5),
+    onChanged: (_) { setState(() {}); titlebar.sync(); })..start();  // looks.windowStyle: App windows alpha
+late final updates = UpdaterStarter(given: widget.updater, create: makeUpdater, startUpdater: widget.startUpdater)..start();
+```
+
+Each controller registers its own `WidgetsBindingObserver` in `start()` (metrics, lifecycle, platform brightness) and removes it in `dispose()`. `LookRefresher` reads on its timer, on a light/dark change and on `resumed` (not within 2 s of the last read); with `every` it also owns the `WindowStyleWatcher`. `UpdaterStarter` starts only an own updater, only with `startUpdater: true` and never under `FLUTTER_TEST`.
 
 ## Linux runner headers (0.5.1)
 
