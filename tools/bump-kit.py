@@ -24,32 +24,38 @@ Every command is a dry run unless `--write` is given.
     # 2. kit: create the annotated tag v0.5.1 on HEAD (never pushes)
     python3 tools/bump-kit.py tag 0.5.1 [--write]
 
-    # 3. apps (and their *_core packages): kit dependencies -> tag_pattern +
-    #    ^0.5.1 (--exact writes `version: 0.5.1`; --url overrides the git url,
-    #    e.g. a file:// mirror for checks); SDK lower bounds < 3.9.0 -> ^3.9.0
-    python3 tools/bump-kit.py consumers 0.5.1 /mnt/Data/Projects [...] [--exact] [--write]
+    # 3. apps (and their *_core packages): kit dependencies under
+    #    dependencies:/dev_dependencies: -> tag_pattern + ^0.5.1 (--exact
+    #    writes `version: 0.5.1`); SDK lower bounds < 3.9.0 -> ^3.9.0
+    python3 tools/bump-kit.py consumers 0.5.1 <repo> [<repo> ...] [--exact] [--write]
+
+To check an untagged/unpushed kit commit in an app first, keep the github url
+and redirect git to a local mirror (see README, "Checking before a push").
 """
 
 from __future__ import annotations
 
 import argparse
 import datetime as _dt
+import os
 import re
+import stat
 import subprocess
 import sys
-from dataclasses import dataclass
+import tempfile
+from dataclasses import dataclass, field
 from pathlib import Path
 
+KIT_URL = "https://github.com/maprisma/maprisma-kit.git"
 KIT_PACKAGES = ("maprisma_core_kit", "maprisma_ui")
 TAG_PATTERN = "v{{version}}"
 MIN_SDK = (3, 9, 0)
+DEP_SECTIONS = ("dependencies", "dev_dependencies")
 SKIP_DIRS = {"dist", ".flutter-previews", "build", ".dart_tool", "target", ".git", "node_modules"}
+STUB_LINE = "- TODO: describe the changes."
 VERSION_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
 KIT_URL_RE = re.compile(r"maprisma-kit(?:\.git)?/?$")
-ENTRY_RE = re.compile(r"^(?P<indent>[ ]*)(?P<name>maprisma_core_kit|maprisma_ui):[ ]*(?:#.*)?$")
-KEY_RE = re.compile(r"^(?P<indent>[ ]*)(?P<key>[A-Za-z_][\w-]*):[ ]*(?P<value>.*?)[ ]*$")
-TOP_VERSION_RE = re.compile(r"^version:[ ]*(\S+)[ ]*$", re.MULTILINE)
-SDK_RE = re.compile(r"^(?P<lead>[ ]+sdk:[ ]*)(?P<value>.+?)[ ]*$")
+LINE_RE = re.compile(r"^(?P<indent> *)(?P<key>[A-Za-z_][\w-]*)[ \t]*:(?:[ \t]+(?P<rest>.*))?$")
 
 
 class BumpError(Exception):
@@ -63,10 +69,28 @@ def parse_version(text: str) -> tuple[int, int, int]:
     return (int(match[1]), int(match[2]), int(match[3]))
 
 
-def _unquote(value: str) -> str:
-    value = value.split(" #", 1)[0].strip()
+# --- tiny YAML line helpers (block style only; flow style is refused) -------
+
+
+def strip_comment(value: str) -> str:
+    """Drop a `#` comment (preceded by space/tab or at the start), outside quotes."""
+    quote = None
+    for i, char in enumerate(value):
+        if quote:
+            if char == quote:
+                quote = None
+        elif char in "'\"":
+            quote = char
+        elif char == "#" and (i == 0 or value[i - 1] in " \t"):
+            return value[:i].rstrip(" \t")
+    return value.rstrip(" \t")
+
+
+def unquote(value: str) -> str:
+    value = value.strip(" \t")
     if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"":
-        return value[1:-1]
+        inner = value[1:-1]
+        return inner.replace("''", "'") if value[0] == "'" else inner
     return value
 
 
@@ -75,143 +99,232 @@ def _indent(line: str) -> int:
 
 
 def _is_content(line: str) -> bool:
-    stripped = line.strip()
+    stripped = line.strip(" \t")
     return bool(stripped) and not stripped.startswith("#")
+
+
+def parse_line(line: str) -> tuple[int, str, str] | None:
+    """(indent, key, value without comment) for a `key: value` line."""
+    match = LINE_RE.match(line)
+    if not match:
+        return None
+    return len(match["indent"]), match["key"], strip_comment(match["rest"] or "")
+
+
+def split_eol(text: str) -> tuple[list[str], str, bool]:
+    """Lines without endings, the file's line ending, and whether it ended with one."""
+    eol = "\r\n" if "\r\n" in text else "\n"
+    body = text.replace("\r\n", "\n")
+    trailing = body.endswith("\n")
+    lines = body.split("\n")
+    if trailing:
+        lines.pop()
+    return lines, eol, trailing
+
+
+def join_eol(lines: list[str], eol: str, trailing: bool) -> str:
+    return eol.join(lines) + (eol if trailing else "")
+
+
+def read_text(path: Path) -> str:
+    try:
+        return path.read_bytes().decode("utf-8")
+    except (OSError, UnicodeDecodeError) as error:
+        raise BumpError(f"cannot read {path}: {error}") from error
+
+
+def atomic_write(path: Path, text: str) -> None:
+    """Write via a sibling temp file + fsync + os.replace, keeping the file mode."""
+    mode = stat.S_IMODE(path.stat().st_mode) if path.exists() else 0o644
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as handle:
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.chmod(tmp, mode)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except FileNotFoundError:
+            pass
+        raise
+
+
+# --- kit dependency entries ------------------------------------------------
 
 
 @dataclass
 class KitEntry:
     name: str
+    section: str
     start: int  # line index of `maprisma_xxx:`
     end: int  # exclusive; trailing blank/comment lines stay outside
     indent: int
-    url: str
-    path: str | None
+    keys: dict[str, str] = field(default_factory=dict)  # entry-level keys (version, git)
+    git: dict[str, str] = field(default_factory=dict)  # keys inside the git map
+
+    @property
+    def url(self) -> str:
+        return self.git.get("url", "")
+
+    @property
+    def path(self) -> str | None:
+        return self.git.get("path")
 
 
-def find_kit_entries(lines: list[str]) -> list[KitEntry]:
-    """Kit git dependencies, whatever order url/ref/path/tag_pattern have."""
+def _block_end(lines: list[str], start: int, indent: int) -> int:
+    last = start
+    for j in range(start + 1, len(lines)):
+        if _is_content(lines[j]):
+            if _indent(lines[j]) <= indent:
+                break
+            last = j
+    return last + 1
+
+
+def find_kit_entries(lines: list[str], where: str = "pubspec.yaml") -> list[KitEntry]:
+    """Kit git dependencies directly under dependencies:/dev_dependencies:.
+
+    Order of url/path/ref/tag_pattern does not matter; comments are ignored.
+    A flow-style (`{...}`) or short (`git: <url>`) kit entry raises BumpError.
+    """
     entries: list[KitEntry] = []
-    i = 0
-    while i < len(lines):
-        match = ENTRY_RE.match(lines[i])
-        if not match:
-            i += 1
+    section: str | None = None
+    child_indent: int | None = None
+    for i, line in enumerate(lines):
+        if not _is_content(line):
             continue
-        indent = len(match["indent"])
-        end = i + 1
-        last = i
-        while end < len(lines):
-            if _is_content(lines[end]):
-                if _indent(lines[end]) <= indent:
-                    break
-                last = end
-            end += 1
-        end = last + 1
-        git_url = git_path = None
+        level = _indent(line)
+        parsed = parse_line(line)
+        if level == 0:
+            section = parsed[1] if parsed else None
+            child_indent = None
+            continue
+        if section not in DEP_SECTIONS:
+            continue
+        if child_indent is None:
+            child_indent = level
+        if level != child_indent or not parsed or parsed[1] not in KIT_PACKAGES:
+            continue
+        name, value = parsed[1], parsed[2]
+        end = _block_end(lines, i, level)
+        if value:
+            if "maprisma-kit" in value:
+                raise BumpError(f"{where}:{i + 1}: {name} uses a flow-style map; write it in block style first")
+            continue
+        entry = KitEntry(name, section, i, end, level)
+        body_indent: int | None = None
         git_indent: int | None = None
-        in_git = False
-        for line in lines[i + 1 : end]:
-            key = KEY_RE.match(line) if _is_content(line) else None
-            if not key:
+        for j in range(i + 1, end):
+            if not _is_content(lines[j]):
                 continue
-            level = len(key["indent"])
-            if in_git and level <= git_indent:
-                in_git = False
-            if in_git:
-                if key["key"] == "url":
-                    git_url = _unquote(key["value"])
-                elif key["key"] == "path":
-                    git_path = _unquote(key["value"])
-            elif key["key"] == "git" and not key["value"] and git_indent is None:
-                in_git = True
-                git_indent = level
-        if git_url and KIT_URL_RE.search(git_url):
-            entries.append(KitEntry(match["name"], i, end, indent, git_url, git_path))
-            i = end
-        else:
-            i += 1
+            sub = parse_line(lines[j])
+            sub_level = _indent(lines[j])
+            if body_indent is None:
+                body_indent = sub_level
+            if sub_level == body_indent:
+                git_indent = None
+                if not sub:
+                    continue
+                entry.keys[sub[1]] = unquote(sub[2])
+                if sub[1] == "git":
+                    if sub[2]:
+                        if "maprisma-kit" in sub[2]:
+                            raise BumpError(
+                                f"{where}:{j + 1}: {name} has an inline `git:` value; write url/path in block style first"
+                            )
+                    else:
+                        git_indent = sub_level
+            elif git_indent is not None and sub and sub_level > git_indent:
+                entry.git.setdefault(sub[1], unquote(sub[2]))
+        if KIT_URL_RE.search(entry.url):
+            entries.append(entry)
     return entries
 
 
-def render_entry(entry: KitEntry, constraint: str, url: str | None) -> list[str]:
+def render_entry(entry: KitEntry, constraint: str) -> list[str]:
     pad = " " * entry.indent
     path = entry.path or f"packages/{entry.name}"
     return [
-        f"{pad}{entry.name}:\n",
-        f"{pad}  git:\n",
-        f"{pad}    url: {url or entry.url}\n",
-        f"{pad}    path: {path}\n",
-        f"{pad}    tag_pattern: {TAG_PATTERN}\n",
-        f"{pad}  version: {constraint}\n",
+        f"{pad}{entry.name}:",
+        f"{pad}  git:",
+        f"{pad}    url: {entry.url}",
+        f"{pad}    path: {path}",
+        f"{pad}    tag_pattern: {TAG_PATTERN}",
+        f"{pad}  version: {constraint}",
     ]
 
 
 def sdk_lower_bound(value: str) -> tuple[int, int, int] | None:
-    value = _unquote(value)
+    value = unquote(value)
     match = re.match(r"^\^(\d+)\.(\d+)\.(\d+)", value) or re.match(r"^>=\s*(\d+)\.(\d+)\.(\d+)", value)
     if not match:
         return None
     return (int(match[1]), int(match[2]), int(match[3]))
 
 
-def raise_sdk(lines: list[str]) -> bool:
+def raise_sdk(lines: list[str], where: str = "pubspec.yaml") -> bool:
     """Set `environment: sdk:` to ^3.9.0 when its lower bound is older."""
     in_env = False
     for i, line in enumerate(lines):
-        if _is_content(line) and _indent(line) == 0:
-            in_env = line.startswith("environment:")
+        if not _is_content(line):
+            continue
+        if _indent(line) == 0:
+            parsed = parse_line(line)
+            in_env = bool(parsed) and parsed[1] == "environment"
             continue
         if not in_env:
             continue
-        match = SDK_RE.match(line.rstrip("\n"))
-        if match:
-            bound = sdk_lower_bound(match["value"])
-            if bound is None or bound >= MIN_SDK:
+        parsed = parse_line(line)
+        if parsed and parsed[1] == "sdk":
+            bound = sdk_lower_bound(parsed[2])
+            if bound is None:
+                raise BumpError(
+                    f"{where}:{i + 1}: cannot read the SDK constraint {parsed[2]!r}; set it to ^3.9.0 or newer by hand"
+                )
+            if bound >= MIN_SDK:
                 return False
-            lines[i] = f"{match['lead']}^{'.'.join(map(str, MIN_SDK))}\n"
+            lines[i] = f"{' ' * parsed[0]}sdk: ^{'.'.join(map(str, MIN_SDK))}"
             return True
-    return False
+    raise BumpError(f"{where}: no `environment: sdk:` constraint; tag_pattern needs sdk ^3.9.0")
 
 
-def rewrite_pubspec(text: str, constraint: str, url: str | None = None) -> tuple[str, list[str]]:
+def rewrite_pubspec(text: str, constraint: str, where: str = "pubspec.yaml") -> tuple[str, list[str]]:
     """Return (new text, change notes). Untouched when there is no kit git dependency."""
-    lines = text.splitlines(keepends=True)
-    if lines and not lines[-1].endswith("\n"):
-        lines[-1] += "\n"
-    entries = find_kit_entries(lines)
+    lines, eol, trailing = split_eol(text)
+    entries = find_kit_entries(lines, where)
     if not entries:
         return text, []
     notes: list[str] = []
     for entry in reversed(entries):
-        new = render_entry(entry, constraint, url)
+        new = render_entry(entry, constraint)
         if lines[entry.start : entry.end] != new:
-            old = "".join(lines[entry.start : entry.end])
-            ref = re.search(r"ref:\s*([^\n]+)", old)
-            ver = re.search(r"^\s*version:\s*([^\n]+)", old, re.MULTILINE)
-            was = ref[1].strip() if ref else (ver[1].strip() if ver else "?")
+            was = entry.git.get("ref") or entry.keys.get("version") or "?"
             notes.append(f"{entry.name}: {was} -> tag_pattern + {constraint}")
             lines[entry.start : entry.end] = new
     notes.reverse()
-    if raise_sdk(lines):
+    if raise_sdk(lines, where):
         notes.append("environment sdk -> ^3.9.0")
-    new_text = "".join(lines)
-    if not text.endswith("\n"):
-        new_text = new_text[:-1]
-    return new_text, notes
+    new_text = join_eol(lines, eol, trailing)
+    return (text, []) if new_text == text else (new_text, notes)
 
 
 def find_pubspecs(targets: list[Path], kit_root: Path) -> list[Path]:
+    """Resolved, de-duplicated regular pubspec.yaml files (never the kit's own)."""
     found: list[Path] = []
     kit_root = kit_root.resolve()
     for target in targets:
-        if target.is_file() and target.name == "pubspec.yaml":
+        if target.is_file():
+            if target.name != "pubspec.yaml":
+                raise BumpError(f"not a pubspec.yaml file: {target}")
             candidates = [target]
         elif target.is_dir():
             candidates = []
             for pubspec in sorted(target.rglob("pubspec.yaml")):
                 rel = pubspec.relative_to(target).parts[:-1]
-                if any(part in SKIP_DIRS for part in rel):
+                if any(part in SKIP_DIRS for part in rel) or not pubspec.is_file():
                     continue
                 candidates.append(pubspec)
         else:
@@ -220,8 +333,8 @@ def find_pubspecs(targets: list[Path], kit_root: Path) -> list[Path]:
             resolved = pubspec.resolve()
             if resolved == kit_root or kit_root in resolved.parents:
                 continue  # the kit's own pubspecs belong to `release`
-            if pubspec not in found:
-                found.append(pubspec)
+            if resolved not in found:
+                found.append(resolved)
     return found
 
 
@@ -229,46 +342,56 @@ def cmd_consumers(args: argparse.Namespace) -> int:
     version = args.version
     parse_version(version)
     constraint = version if args.exact else f"^{version}"
-    changed = 0
+    plans: list[tuple[Path, str, list[str]]] = []
     for pubspec in find_pubspecs(args.paths, args.kit_root):
-        text = pubspec.read_text(encoding="utf-8")
-        new_text, notes = rewrite_pubspec(text, constraint, args.url)
-        if new_text == text:
-            continue
-        changed += 1
+        text = read_text(pubspec)
+        new_text, notes = rewrite_pubspec(text, constraint, str(pubspec))
+        if new_text != text:
+            plans.append((pubspec, new_text, notes))
+    # Everything is planned (and every error raised) before the first write.
+    for pubspec, new_text, notes in plans:
         print(f"{'Updated' if args.write else 'Would update'} {pubspec}")
         for note in notes:
             print(f"    {note}")
         if args.write:
-            pubspec.write_text(new_text, encoding="utf-8")
-    if changed == 0:
+            atomic_write(pubspec, new_text)
+    if not plans:
         print("No maprisma-kit dependencies needed updating.")
     elif not args.write:
-        print(f"Dry run: {changed} file(s) would change. Add --write to apply.")
+        print(f"Dry run: {len(plans)} file(s) would change. Add --write to apply.")
     return 0
 
 
-def _top_version(text: str) -> str | None:
-    match = TOP_VERSION_RE.search(text)
-    return match[1] if match else None
+# --- kit release + tag -----------------------------------------------------
+
+
+def top_version(lines: list[str]) -> tuple[int, str] | None:
+    for i, line in enumerate(lines):
+        if _is_content(line) and _indent(line) == 0:
+            parsed = parse_line(line)
+            if parsed and parsed[1] == "version":
+                return i, unquote(parsed[2])
+    return None
+
+
+def changelog_section(text: str, version: str) -> str | None:
+    text = text.replace("\r\n", "\n")
+    match = re.search(rf"^## \[{re.escape(version)}\][^\n]*\n", text, re.MULTILINE)
+    if not match:
+        return None
+    following = re.search(r"^## \[", text[match.end() :], re.MULTILINE)
+    return text[match.end() : match.end() + following.start()] if following else text[match.end() :]
 
 
 def changelog_stub(text: str, version: str, date: str) -> str:
-    if re.search(rf"^## \[{re.escape(version)}\]", text, re.MULTILINE):
+    if changelog_section(text, version) is not None:
         return text
-    stub = f"## [{version}] - {date}\n\n### Changed\n- TODO: describe the changes.\n\n"
+    eol = "\r\n" if "\r\n" in text else "\n"
+    stub = f"## [{version}] - {date}{eol}{eol}### Changed{eol}{STUB_LINE}{eol}{eol}"
     match = re.search(r"^## \[", text, re.MULTILINE)
     if match:
         return text[: match.start()] + stub + text[match.start() :]
-    return text.rstrip("\n") + "\n\n" + stub
-
-
-def _core_kit_block(ui_text: str) -> str | None:
-    lines = ui_text.splitlines(keepends=True)
-    for entry in find_kit_entries(lines):
-        if entry.name == "maprisma_core_kit":
-            return "".join(lines[entry.start : entry.end])
-    return None
+    return text.rstrip("\r\n") + eol + eol + stub
 
 
 def cmd_release(args: argparse.Namespace) -> int:
@@ -281,29 +404,31 @@ def cmd_release(args: argparse.Namespace) -> int:
     for path in (core, ui, changelog):
         if not path.is_file():
             raise BumpError(f"missing {path}")
-    current = _top_version(core.read_text(encoding="utf-8"))
-    if current and VERSION_RE.match(current) and parse_version(current) > new:
-        raise BumpError(f"{version} is older than the current {current}")
     plans: list[tuple[Path, str, str]] = []
     for path in (core, ui):
-        text = path.read_text(encoding="utf-8")
-        new_text, count = TOP_VERSION_RE.subn(f"version: {version}", text, count=1)
-        if count != 1:
+        text = read_text(path)
+        lines, eol, trailing = split_eol(text)
+        current = top_version(lines)
+        if current is None:
             raise BumpError(f"no top-level version: line in {path}")
+        if parse_version(current[1]) > new:
+            raise BumpError(f"{version} is older than the current {current[1]} in {path}")
+        lines[current[0]] = f"version: {version}"
+        new_text = join_eol(lines, eol, trailing)
         if path == ui:
-            if _core_kit_block(new_text) is None:
+            if not any(e.name == "maprisma_core_kit" for e in find_kit_entries(split_eol(new_text)[0], str(ui))):
                 raise BumpError(f"{ui} has no maprisma_core_kit git dependency on the kit")
-            new_text, _ = rewrite_pubspec(new_text, f"^{version}")
+            new_text, _ = rewrite_pubspec(new_text, f"^{version}", str(ui))
         plans.append((path, text, new_text))
     date = args.date or _dt.date.today().isoformat()
-    text = changelog.read_text(encoding="utf-8")
+    text = read_text(changelog)
     plans.append((changelog, text, changelog_stub(text, version, date)))
     for path, old, new_text in plans:
         if old == new_text:
             continue
         print(f"{'Updated' if args.write else 'Would update'} {path}")
         if args.write:
-            path.write_text(new_text, encoding="utf-8")
+            atomic_write(path, new_text)
     if not args.write:
         print("Dry run. Add --write to apply.")
     else:
@@ -313,6 +438,26 @@ def cmd_release(args: argparse.Namespace) -> int:
 
 def _git(root: Path, *argv: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(["git", "-C", str(root), *argv], capture_output=True, text=True, check=False)
+
+
+def check_ui_dependency(ui_text: str, version: str) -> list[str]:
+    """Problems with maprisma_ui's maprisma_core_kit dependency (empty = canonical)."""
+    try:
+        entries = find_kit_entries(split_eol(ui_text)[0], "maprisma_ui/pubspec.yaml")
+    except BumpError as error:
+        return [str(error)]
+    core = [e for e in entries if e.name == "maprisma_core_kit" and e.section == "dependencies"]
+    if len(core) != 1:
+        return ["maprisma_ui has no maprisma_core_kit git dependency under dependencies:"]
+    entry = core[0]
+    want_git = {"url": KIT_URL, "path": "packages/maprisma_core_kit", "tag_pattern": TAG_PATTERN}
+    want_keys = {"git": "", "version": f"^{version}"}
+    problems = []
+    if entry.git != want_git:
+        problems.append(f"maprisma_ui's maprisma_core_kit git map is {entry.git}, want exactly {want_git}")
+    if entry.keys != want_keys:
+        problems.append(f"maprisma_ui's maprisma_core_kit wants `version: ^{version}` (and nothing else), has {entry.keys}")
+    return problems
 
 
 def cmd_tag(args: argparse.Namespace) -> int:
@@ -331,15 +476,16 @@ def cmd_tag(args: argparse.Namespace) -> int:
         if shown.returncode != 0:
             problems.append(f"HEAD has no packages/{package}/pubspec.yaml")
             continue
-        if _top_version(shown.stdout) != version:
-            problems.append(f"{package} version in HEAD is {_top_version(shown.stdout)}, not {version}")
+        current = top_version(split_eol(shown.stdout)[0])
+        if current is None or current[1] != version:
+            problems.append(f"{package} version in HEAD is {current[1] if current else None}, not {version}")
         if package == "maprisma_ui":
-            block = _core_kit_block(shown.stdout) or ""
-            if f"version: ^{version}\n" not in block or f"tag_pattern: {TAG_PATTERN}" not in block:
-                problems.append(f"maprisma_ui does not depend on maprisma_core_kit tag_pattern ^{version}")
-    log = _git(root, "show", "HEAD:CHANGELOG.md").stdout
-    if not re.search(rf"^## \[{re.escape(version)}\]", log, re.MULTILINE):
+            problems.extend(check_ui_dependency(shown.stdout, version))
+    section = changelog_section(_git(root, "show", "HEAD:CHANGELOG.md").stdout, version)
+    if section is None:
         problems.append(f"CHANGELOG.md in HEAD has no [{version}] section")
+    elif STUB_LINE in section or not section.strip():
+        problems.append(f"CHANGELOG.md [{version}] still holds the TODO stub; describe the changes")
     if _git(root, "rev-parse", "--verify", "--quiet", f"refs/tags/{tag}").returncode == 0:
         problems.append(f"tag {tag} already exists")
     if problems:
@@ -376,7 +522,6 @@ def build_parser() -> argparse.ArgumentParser:
     consumers.add_argument("version")
     consumers.add_argument("paths", nargs="+", type=Path)
     consumers.add_argument("--exact", action="store_true", help="write `version: X.Y.Z` instead of ^X.Y.Z")
-    consumers.add_argument("--url", help="git url to write (default: keep each entry's url)")
     consumers.add_argument("--write", action="store_true")
     consumers.set_defaults(func=cmd_consumers)
     return parser

@@ -78,11 +78,25 @@ python3 tools/bump-kit.py release 0.5.1 --write   # both package versions, mapri
 # edit CHANGELOG.md, run the checks, commit
 python3 tools/bump-kit.py tag 0.5.1 --write       # annotated tag v0.5.1 on HEAD (never pushes)
 git push origin main v0.5.1
-python3 tools/bump-kit.py consumers 0.5.1 /mnt/Data/Projects            # list what would change
-python3 tools/bump-kit.py consumers 0.5.1 /mnt/Data/Projects --write    # tag_pattern + ^0.5.1, SDK >= 3.9
+python3 tools/bump-kit.py consumers 0.5.1 /mnt/Data/Projects/maprisma-price-watch            # list what would change
+python3 tools/bump-kit.py consumers 0.5.1 /mnt/Data/Projects/maprisma-price-watch --write    # tag_pattern + ^0.5.1, SDK >= 3.9
 ```
 
-`consumers` also accepts single repos or `pubspec.yaml` files, `--exact` (writes `version: X.Y.Z`) and `--url` (e.g. a local `file://` mirror for checks before pushing a tag). It skips `dist/`, `.flutter-previews/`, `build/`, `.dart_tool/` and the kit itself. Tests: `python3 -m unittest discover -s tools -p 'test_*.py'`.
+`consumers` takes app repos or single `pubspec.yaml` files. Name the consumer repos explicitly: scanning all of `/mnt/Data/Projects` also finds checkouts that must not be moved (for example the `maprisma-agy` collaboration worktree). It rewrites kit git dependencies under `dependencies:` / `dev_dependencies:` only (never `dependency_overrides:`), in any key order, keeps the file's line endings, raises SDK lower bounds below 3.9.0 to `^3.9.0`, and refuses (with the file name) flow-style kit entries and SDK constraints it cannot read (`any`, `>3.8.0`). It plans every file before writing any, writes atomically, and skips `dist/`, `.flutter-previews/`, `build/`, `.dart_tool/` and the kit itself. `--exact` writes `version: X.Y.Z`. `tag` refuses unless `maprisma_ui`'s `maprisma_core_kit` dependency is exactly the canonical url/path/tag_pattern + `^X.Y.Z` and the CHANGELOG section no longer holds the TODO stub. Tests: `python3 -m unittest discover -s tools -p 'test_*.py'`.
+
+### Checking before a push
+
+`tag_pattern` resolves against the remote's tags, so a new kit version can be tried in an app before anything is pushed by keeping the github url and pointing git at a local mirror (a different url in the app would not unify with `maprisma_ui`'s own github dependency on `maprisma_core_kit`):
+
+```bash
+git clone --bare -b <branch> /mnt/Data/Projects/maprisma-kit /tmp/check/maprisma-kit.git
+git -C /tmp/check/maprisma-kit.git tag -a v0.5.1 -m "check" <branch>
+export PUB_CACHE=/tmp/check/pub-cache   # keep the fake tag out of the real pub cache
+export GIT_CONFIG_COUNT=1
+export GIT_CONFIG_KEY_0=url.file:///tmp/check/maprisma-kit.git.insteadOf
+export GIT_CONFIG_VALUE_0=https://github.com/maprisma/maprisma-kit.git
+# in a scratch copy of the app: bump-kit.py consumers 0.5.1 . --write, then flutter pub get / analyze / test / build
+```
 
 ## Running checks
 
