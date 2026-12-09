@@ -10,6 +10,7 @@ import 'dart:io' show Link;
 import '../files/private_files.dart' show whichCommand;
 import '../i18n/i18n.dart' show formatTemplate;
 import '../process/bounded.dart' show readBoundedText;
+import '../process/runner.dart';
 import 'models.dart';
 
 /// Public HTTPS advisory feed published by Maprisma on Netcup.
@@ -42,7 +43,9 @@ const _compatProbeMaxBytes = 256 * 1024;
 final _ctrlChars = RegExp(r'[\x00-\x1f\x7f]');
 final _validPacmanPkg = RegExp(r'^[a-z0-9@._+-]{1,128}$');
 
-/// Callback signature for bounded subprocess execution (injectable in tests).
+/// Callback signature for bounded subprocess execution (injectable in tests): stdout when the
+/// exit code is in `okCodes` (empty: any), else `null`. New code passes a [ProcessRunner]
+/// (`processRunner:`) instead; [commandOutputRunnerFor] adapts one to this shape.
 typedef CommandOutputRunner =
     Future<String?> Function(
       List<String> command, {
@@ -52,6 +55,16 @@ typedef CommandOutputRunner =
     });
 
 /// Strips terminal control characters, collapses whitespace, and caps untrusted text length.
+/// A [CommandOutputRunner] over [runner]: stdout when the program ended by itself with an exit
+/// code in `okCodes` (empty: any code), else `null` (not started, timed out, too much output).
+CommandOutputRunner commandOutputRunnerFor(ProcessRunner runner) =>
+    (command, {Duration timeout = _compatProbeTimeout, int maxBytes = _compatProbeMaxBytes, Set<int> okCodes = const {0}}) async {
+      final out = await runner.run(command, timeout: timeout, maxBytes: maxBytes);
+      final code = out.exitCode;
+      if (code == null || out.timedOut || out.truncated) return null;
+      return okCodes.isEmpty || okCodes.contains(code) ? out.stdout : null;
+    };
+
 String sanitizeCompatText(Object? raw, {int maxLength = 300}) {
   if (raw is! String) return '';
   final cleaned = raw.replaceAll(_ctrlChars, ' ').replaceAll(RegExp(r'\s+'), ' ').trim();
@@ -343,7 +356,8 @@ CompatResult evaluateAppCompat({
 /// (treated as `unknown`, never false `updateNeeded`).
 Future<Map<String, String>?> probeCompatPacmanPackages({
   Iterable<String> packages = compatTrackedPackages,
-  CommandOutputRunner? run,
+  @Deprecated('Pass processRunner (a ProcessRunner) instead.') CommandOutputRunner? run,
+  ProcessRunner? processRunner,
   String? Function(String cmd)? which,
 }) async {
   final findCmd = which ?? whichCommand;
@@ -356,7 +370,7 @@ Future<Map<String, String>?> probeCompatPacmanPackages({
   }.toList()..sort();
   if (validPkgs.isEmpty) return const {};
 
-  final runner = run ?? _defaultCommandRunner;
+  final runner = run ?? (processRunner == null ? _defaultCommandRunner : commandOutputRunnerFor(processRunner));
   // `pacman -Q` exits 1 when any queried package is not installed while still
   // printing all installed packages to stdout.
   final stdout = await runner(
@@ -376,7 +390,8 @@ Future<Map<String, String>?> probeCompatPacmanPackages({
 /// `ldd` is missing, fails, or times out (treated as `unknown`, never false `updateNeeded`).
 Future<List<String>?> probeSelfLdd({
   String exePath = '/proc/self/exe',
-  CommandOutputRunner? run,
+  @Deprecated('Pass processRunner (a ProcessRunner) instead.') CommandOutputRunner? run,
+  ProcessRunner? processRunner,
   String? Function(String cmd)? which,
 }) async {
   if (exePath.isEmpty || exePath.contains('\x00')) return null;
@@ -393,7 +408,7 @@ Future<List<String>?> probeSelfLdd({
   final ldd = findCmd('ldd');
   if (ldd == null) return null;
 
-  final runner = run ?? _defaultCommandRunner;
+  final runner = run ?? (processRunner == null ? _defaultCommandRunner : commandOutputRunnerFor(processRunner));
   final stdout = await runner(
     [ldd, resolvedExe],
     timeout: _compatProbeTimeout,

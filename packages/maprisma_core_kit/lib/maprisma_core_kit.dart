@@ -2,7 +2,9 @@
 library;
 
 export 'ai.dart';
+export 'clock.dart';
 export 'desktop.dart';
+export 'errors.dart';
 export 'files.dart';
 export 'i18n.dart';
 export 'net.dart';

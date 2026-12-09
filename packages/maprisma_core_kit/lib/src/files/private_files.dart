@@ -18,6 +18,7 @@ const _oRdwr = 2;
 const _oCreat = 0x40;
 const _oExcl = 0x80;
 const _oNoctty = 0x100;
+const _oAppend = 0x400; // the same on every supported Linux ABI (asm-generic and arm)
 const _oNonblock = 0x800;
 // O_DIRECTORY / O_NOFOLLOW differ per architecture: arm and arm64 use 0x4000 / 0x8000 (there
 // 0x10000 is O_DIRECT and 0x20000 O_LARGEFILE); x86, x86_64 and riscv the asm-generic values.
@@ -938,6 +939,67 @@ final class PrivateFolder {
       return true;
     } on FileSystemException {
       return false; // gone meanwhile
+    }
+  }
+
+  /// Appends [bytes] to [name] in the folder, creating it `0600` when missing
+  /// (`O_WRONLY|O_CREAT|O_APPEND|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK|O_NOCTTY` relative to the pinned
+  /// descriptor: never through a symlink, never waiting on a FIFO). Only a regular file of this
+  /// account with one hard link is written; group/other permission bits are removed first.
+  /// Throws a [FileSystemException] when the file is refused or a write fails.
+  void append(String name, List<int> bytes) {
+    _plain(name);
+    final libc = _Libc.instance;
+    final where = '$path/$name';
+    final cName = _text(name);
+    int fd;
+    OSError? error;
+    try {
+      fd = libc.openAt(_fd, cName, _oWronly | _oCreat | _oAppend | _oNofollow | _oCloexec | _oNonblock | _oNoctty, 0x180);
+      if (fd < 0) error = _lastError(); // before free can change errno
+    } finally {
+      libc.free(cName.cast());
+    }
+    if (fd < 0) throw FileSystemException('open', where, error);
+    final buffer = _allocate(bytes.isEmpty ? 1 : bytes.length);
+    try {
+      final info = fileIdentity('', fd: fd);
+      if (info == null || info.mode & 0xf000 != 0x8000 || info.uid != fileOwnerUid || info.links != 1) {
+        throw FileSystemException('not a private file of yours', where, const OSError('Permission denied', 13));
+      }
+      if (info.mode & 0x3f != 0 && libc.fchmod(fd, info.mode & 0x1c0) != 0) {
+        throw FileSystemException('chmod', where, _lastError());
+      }
+      buffer.asTypedList(bytes.length).setAll(0, bytes);
+      var offset = 0;
+      while (offset < bytes.length) {
+        final n = libc.write(fd, buffer + offset, bytes.length - offset);
+        if (n < 0) throw FileSystemException('write', where, _lastError());
+        if (n == 0) throw FileSystemException('write', where, const OSError('Nothing was written', 5));
+        offset += n;
+      }
+    } finally {
+      libc.free(buffer.cast());
+      libc.close(fd);
+    }
+  }
+
+  /// Renames the entry [from] to [to] inside the folder (`renameat` on the pinned descriptor;
+  /// an existing [to] is replaced atomically, a symlink is moved itself, never followed).
+  /// Throws a [FileSystemException] when it fails (also when [from] is missing).
+  void rename(String from, String to) {
+    _plain(from);
+    _plain(to);
+    final libc = _Libc.instance;
+    final cFrom = _text(from);
+    final cTo = _text(to);
+    try {
+      if (libc.renameAt(_fd, cFrom, _fd, cTo) != 0) {
+        throw FileSystemException('rename', '$path/$from', _lastError());
+      }
+    } finally {
+      libc.free(cFrom.cast());
+      libc.free(cTo.cast());
     }
   }
 

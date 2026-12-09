@@ -4,6 +4,8 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:maprisma_core_kit/net.dart';
+import 'package:maprisma_core_kit/process.dart';
+import 'package:maprisma_core_kit/testing.dart';
 import 'package:maprisma_ui/update.dart';
 
 final class _MockFetcher implements Fetcher {
@@ -59,7 +61,7 @@ void main() {
       fetcher: fetcher,
       paths: makePaths('header1'),
       environment: const {'XDG_CURRENT_DESKTOP': 'COSMIC'},
-      runCommand: (_, {timeout = const Duration(seconds: 2), maxBytes = 256 * 1024, okCodes = const {0}}) async => null,
+      processRunner: FakeProcessRunner(),
     );
     addTearDown(updater.dispose);
 
@@ -126,10 +128,8 @@ void main() {
       fetcher: fetcher,
       paths: makePaths('compat1'),
       environment: const {'XDG_CURRENT_DESKTOP': 'COSMIC'},
-      runCommand: (argv, {timeout = const Duration(seconds: 2), maxBytes = 256 * 1024, okCodes = const {0}}) async {
-        if (argv.first.endsWith('pacman')) return 'cosmic-comp 1:1.12.0-1.1\n';
-        return '';
-      },
+      processRunner: FakeProcessRunner(fallback: const RunOutput(exitCode: 0))
+        ..prints('pacman', 'cosmic-comp 1:1.12.0-1.1\n'),
       which: (cmd) => cmd == 'pacman' ? '/usr/bin/pacman' : null,
     );
     addTearDown(updater.dispose);
@@ -160,7 +160,7 @@ void main() {
       fetcher: fetcher,
       paths: makePaths('settings1'),
       environment: const {'XDG_CURRENT_DESKTOP': 'COSMIC'},
-      runCommand: (_, {timeout = const Duration(seconds: 2), maxBytes = 256 * 1024, okCodes = const {0}}) async => null,
+      processRunner: FakeProcessRunner(),
     );
     addTearDown(updater.dispose);
 
@@ -216,7 +216,7 @@ void main() {
       environment: const {'XDG_CURRENT_DESKTOP': 'COSMIC'},
       exePath: '/usr/bin/maprisma-settings',
       customUpdate: () async {},
-      runCommand: (_, {timeout = const Duration(seconds: 2), maxBytes = 256 * 1024, okCodes = const {0}}) async => null,
+      processRunner: FakeProcessRunner(),
     );
     addTearDown(updater.dispose);
     await updater.checkNow(force: true);
@@ -276,7 +276,7 @@ void main() {
       environment: const {'XDG_CURRENT_DESKTOP': 'COSMIC'},
       exePath: '/usr/bin/maprisma-theme',
       which: (_) => null,
-      runCommand: (_, {timeout = const Duration(seconds: 2), maxBytes = 256 * 1024, okCodes = const {0}}) async => null,
+      processRunner: FakeProcessRunner(),
     );
     addTearDown(updater.dispose);
     await updater.checkNow(force: true);
@@ -311,7 +311,7 @@ void main() {
       fetcher: _MockFetcher({}),
       paths: paths,
       environment: const {'XDG_CURRENT_DESKTOP': 'COSMIC'},
-      runCommand: (_, {timeout = const Duration(seconds: 2), maxBytes = 256 * 1024, okCodes = const {0}}) async => null,
+      processRunner: FakeProcessRunner(),
     );
     addTearDown(updater.dispose);
 

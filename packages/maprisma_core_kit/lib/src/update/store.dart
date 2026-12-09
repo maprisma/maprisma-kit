@@ -531,7 +531,8 @@ final class UpdateStore {
     Duration? timeout,
   }) async {
     final effectiveTimeout = timeout ?? lockTimeout;
-    final deadline = DateTime.now().add(effectiveTimeout);
+    // a lock wait is about elapsed time, not the wall clock (which can jump)
+    final waited = Stopwatch()..start();
     while (true) {
       final attempt = await tryWithFileLock<({T value})>(
         lockPath,
@@ -540,7 +541,7 @@ final class UpdateStore {
       if (attempt != null) {
         return (acquired: true, value: attempt.value);
       }
-      if (!DateTime.now().isBefore(deadline)) {
+      if (waited.elapsed >= effectiveTimeout) {
         return (acquired: false, value: null);
       }
       await Future<void>.delayed(lockRetryInterval);

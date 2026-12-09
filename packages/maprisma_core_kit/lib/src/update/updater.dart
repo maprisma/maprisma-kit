@@ -8,9 +8,11 @@ import 'dart:math';
 
 import 'package:path/path.dart' as p;
 
+import '../clock/clock.dart';
 import '../files/paths.dart' show detectDesktop;
 import '../files/private_files.dart' show whichCommand;
 import '../net/http.dart';
+import '../process/runner.dart';
 import 'appimage_swap.dart';
 import 'compat.dart';
 import 'install_mode.dart';
@@ -41,8 +43,9 @@ final class Updater {
     Fetcher? fetcher,
     BinaryDownloader? downloader,
     UpdatePaths? paths,
-    DateTime Function()? clock,
-    CommandOutputRunner? runCommand,
+    Clock? clock,
+    @Deprecated('Pass processRunner (a ProcessRunner) instead.') CommandOutputRunner? runCommand,
+    ProcessRunner? processRunner,
     InstallProbeEnv? installProbe,
     Map<String, String>? environment,
     String? exePath,
@@ -62,7 +65,7 @@ final class Updater {
   }) : _clock = clock ?? DateTime.now,
        _env = environment ?? Platform.environment,
        _which = which ?? whichCommand,
-       _runCommand = runCommand,
+       _runCommand = runCommand ?? (processRunner == null ? null : commandOutputRunnerFor(processRunner)),
        _language = language,
        _spawnDetached = spawnDetached ?? _defaultSpawnDetached,
        _urlOpener = urlOpener,
@@ -103,7 +106,7 @@ final class Updater {
   /// Optional test hook executed immediately before the AppImage `renameat` swap.
   final void Function()? debugBeforeSwapHook;
 
-  final DateTime Function() _clock;
+  final Clock _clock;
   final Map<String, String> _env;
   final String? Function(String cmd) _which;
   final CommandOutputRunner? _runCommand;
@@ -270,11 +273,13 @@ final class Updater {
       final trackedPkgs = extractCompatTrackedPackages(compatFeed.body);
       final pacmanPkgs = await probeCompatPacmanPackages(
         packages: trackedPkgs,
+        // ignore: deprecated_member_use_from_same_package
         run: _runCommand,
         which: _which,
       );
       final lddMissing = await probeSelfLdd(
         exePath: _installProbe.exePath.isEmpty ? '/proc/self/exe' : _installProbe.exePath,
+        // ignore: deprecated_member_use_from_same_package
         run: _runCommand,
         which: _which,
       );

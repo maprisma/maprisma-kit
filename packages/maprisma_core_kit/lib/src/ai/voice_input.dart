@@ -8,6 +8,8 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import '../clock/clock.dart';
+
 /// Parsed response of `maprisma-voice status --json`.
 final class VoiceStatus {
   const VoiceStatus({
@@ -213,6 +215,9 @@ abstract final class VoiceInput {
   static Map<String, String>? environment;
 
   static Duration cacheFor = const Duration(seconds: 5);
+
+  /// The clock the status cache ages by ([cacheFor]); tests set a fixed one.
+  static Clock clock = systemClock;
   static Duration statusTimeout = const Duration(seconds: 8);
   static Duration startTimeout = const Duration(seconds: 15);
   static Duration finishTimeout = const Duration(seconds: 90);
@@ -259,7 +264,7 @@ abstract final class VoiceInput {
   /// Queries `maprisma-voice status --json`, caching the result for [cacheFor] unless [fresh].
   static Future<VoiceStatus> available({bool fresh = false}) {
     final at = _cachedAt;
-    if (!fresh && _cached != null && at != null && DateTime.now().difference(at) < cacheFor) {
+    if (!fresh && _cached != null && at != null && clock().difference(at) < cacheFor) {
       return Future.value(_cached);
     }
     return _asking ??= _ask().whenComplete(() => _asking = null);
@@ -280,7 +285,7 @@ abstract final class VoiceInput {
       }
     }
     _cached = status;
-    _cachedAt = DateTime.now();
+    _cachedAt = clock();
     return status;
   }
 

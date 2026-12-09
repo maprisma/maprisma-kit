@@ -8,6 +8,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:maprisma_core_kit/clock.dart';
 import 'package:maprisma_core_kit/update.dart';
 
 import '../settings/settings_widgets.dart';
@@ -404,6 +405,7 @@ Future<void> showUpdateProgressDialog(
   Updater updater, {
   String? language,
   VoidCallback? onExit,
+  Clock? clock,
 }) async {
   await showDialog<void>(
     context: context,
@@ -412,14 +414,16 @@ Future<void> showUpdateProgressDialog(
       updater: updater,
       language: language,
       onExit: onExit,
+      clock: clock ?? systemClock,
     ),
   );
 }
 
 class _UpdateProgressDialog extends StatefulWidget {
-  const _UpdateProgressDialog({required this.updater, this.language, this.onExit});
+  const _UpdateProgressDialog({required this.updater, this.language, this.onExit, this.clock = systemClock});
 
   final Updater updater;
+  final Clock clock;
   final String? language;
   final VoidCallback? onExit;
 
@@ -442,7 +446,8 @@ class _UpdateProgressDialogState extends State<_UpdateProgressDialog> {
       (p) {
         if (!mounted) return;
         if (p is UpdateDownloading) {
-          final now = DateTime.now();
+          // download progress is redrawn at most every 100 ms (or on a new percent)
+          final now = widget.clock();
           final pct = p.total > 0 ? ((p.got / p.total).clamp(0.0, 1.0) * 100).round() : -1;
           final pctChanged = pct != _lastDownloadPercent;
           final elapsed = now.difference(_lastDownloadEmit) >= const Duration(milliseconds: 100);

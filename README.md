@@ -12,7 +12,10 @@ Safe for `<app>_core` backend/CLI packages and background isolates. Depends only
 | --- | --- |
 | `package:maprisma_core_kit/files.dart` | XDG helpers (`xdgConfigHome`, `xdgStateHome`, `xdgDataHome`, `xdgCacheHome`, `desktopKind` / `detectDesktop`), `private_files.dart` (`PrivateFolder` with `writeNew` (returns the new file's `FileIdentity`), `identity`, `unlink`, `removeIfSame` on the pinned folder, `StagingFile`, `atomicPrivateWrite`, `writeNewPrivate`, `readRegularNoFollow`, `readRegularBytes`, `makePrivateFolder`, `createPrivateTempDirectory`, `withFileLock`, `fileIdentity`, `executableByUser`, `whichCommand`, `chmodPath`). |
 | `package:maprisma_core_kit/net.dart` | `Reply`, `FetchError`, `Fetcher`, `IoFetcher` (HTTPS-only including redirects, redirect limit, timeout, `maxBytes` cap, configurable `userAgent` and message formatter), `Gate`, `EtagCache`, `Net`. |
-| `package:maprisma_core_kit/process.dart` | `readBoundedBytes`, `readBoundedText`, `readBoundedOutput`, `runBounded` (argv-only, no shell, timeout and `maxBytes` enforcement, SIGKILL / process-group kill). |
+| `package:maprisma_core_kit/process.dart` | `ProcessRunner` (interface) / `BoundedProcessRunner` / `RunOutput` (since 0.5.1: argv only, stdout and stderr kept apart and bounded separately, optional `stdin`, `includeParentEnvironment`, one deadline; never throws: `exitCode` is `null` with `timedOut` / `truncated` / `startError`), and the older `readBoundedBytes`, `readBoundedText`, `readBoundedOutput`, `runBounded` (argv-only, no shell, timeout and `maxBytes` enforcement, SIGKILL / process-group kill). |
+| `package:maprisma_core_kit/errors.dart` | `MaprismaError` (`code`, `message`, `cause`, `details`), `MaprismaErrorLike` (`code` + `userMessage`, for apps' own error types such as `ServiceError`), `describeError(e, {language, fmt})` (one sentence for people in the 8 languages; file, process, network, timeout, format and `FetchError` errors), `ErrorLog` (private `errors.log`, see below). |
+| `package:maprisma_core_kit/clock.dart` | `Clock` (`DateTime Function()`) and `systemClock`, injectable where wall time is the subject (`VoiceInput.clock`, `GtkFonts`/`HyprRounding`/`Updater` `clock:`, `showUpdateProgressDialog(clock:)`). |
+| `package:maprisma_core_kit/testing.dart` | Tests only, not in the main barrel: `FakeProcessRunner` (scripted by argv or program, records calls), `FakeFetcher` (scripted by URL, records requests), `FakeVoice` (the apps' `voice_fake.dart` class: a fake `maprisma-voice` on a temporary PATH; keep the 5-line `settle(WidgetTester)` helper locally), `FixedClock`, `TempHome`. |
 | `package:maprisma_core_kit/desktop.dart` | `desktopLook` / `readDesktopLook` (COSMIC v1/v2 RON, Hyprland/Maprisma Shell `scheme.json`, KDE `kdeglobals`, `HyprRounding`, `GtkFonts`), `window_style_data.dart` (`windows.json` reader/writer/resolver), `window_size_store.dart` (`parseWindowSize`, `sizeToSave`, `WindowSizeKeeper`, `WindowPlaceKeeper`, `tiledByMaprismaTiling`). |
 | `package:maprisma_core_kit/ai.dart` | `helpers_catalog.dart` (Maprisma AI helpers catalog + built-in fallback; since 0.3.4 a prompt never goes into process arguments, which other local users can read in `/proc`: every helper reads it on stdin (`catalogAskStdin(prompt, helper: h)`; agy as one stream-json user message, its answer via `catalogAskAnswer(h, stdout)`, see `catalogAskFormat`), `parseHelpersCatalog` drops entries with `{prompt}` or without `stdin: true`, `catalogAskArgv` throws `ArgumentError` for such a helper; shipped catalog version 4, so an older installed `helpers.json` with prompts in argv is not used; since 0.3.5 version 7: Copilot also gets `--deny-tool=read --disable-builtin-mcps`, so Maprisma 2.2.5's version 6 file without them is not used), `shared_ai.dart` (`maprisma-ai/settings.json` locked atomic store; helper order shared by every app: `isLocalServerHelperId` (only `llama:` / `lmstudio:`; since 0.3.3 never `ollama:`, which can forward to a cloud model), `isOllamaServerHelperId`, `sharedHelperTier`, `orderSharedHelperIds`, `automaticSharedOrder`, `resolveSharedHelper`: Automatic is llama-server / LM Studio first, then Ollama, AI agents last; a chosen helper that is not ready is never replaced), `voice_input.dart` (`maprisma-voice` client). |
 | `package:maprisma_core_kit/screenshot.dart` | Parameterized F12 screenshot & companion `.txt` note saver backed by `PrivateFolder`. |
@@ -29,6 +32,75 @@ Depends on `flutter` and `maprisma_core_kit`. Widgets read corner radii and opti
 | `package:maprisma_ui/settings.dart` | COSMIC-style `SettingsMetrics`, `pageTitleStyle`, `SettingsTitle`, `SettingsPage`, `SettingsSection`, `SettingsItem` (`SettingsRow`), `SettingsToggle`, `SettingsChoice`, `SettingsSlider`, `MaprismaStyleExtension`. |
 | `package:maprisma_ui/controls.dart` | `SectionTitle`, `Hint`, `TabIntro`, `FoldCard`, `MaprismaStyleExtension`. |
 | `package:maprisma_ui/voice.dart` | Re-exports `voice_input.dart` + `MicButton`, `insertDictatedText`, `AuraRing`, `AuraPalette`, `AuraRingPainter`, `oklchOf`, `oklchColor`. |
+| `package:maprisma_ui/actions.dart` | `AsyncAction` (double-click guard: re-entry ignored, `busy` reset in `finally`, disposal-safe, `onError(error, message)` with `describeError`), `AsyncActionBuilder` (each call site keeps its own button), `guarded(fn)` for plain callbacks. |
+| `package:maprisma_ui/errors.dart` | `installMaprismaErrorHandlers(appId:)` and the core kit's `errors.dart`. |
+| `package:maprisma_ui/screenshot.dart` | `F12Screenshots`, `ScreenshotNoteDialog` (Esc keeps the note), `ScreenshotStrings` (8 languages). |
+
+## Process runner, errors and fakes (0.5.1)
+
+```dart
+const runner = BoundedProcessRunner();            // default 10 s, 1 MiB per stream
+final out = await runner.run(['pacman', '-Q', 'cosmic-comp'], timeout: const Duration(seconds: 2));
+if (out.exitCode == null) { /* not started, timed out or cut off: unknown */ }
+```
+
+The kit's process hooks take an optional `processRunner:` (the old callback parameters still work and are deprecated): `GtkFonts` / `HyprRounding` (the runner is called with the bare program name, no `PATH` disk scan), `WindowPlaceKeeper` (with an injected `run` or `processRunner` it never talks to the live Hyprland socket), `hyprlandSizeNotUsers`, `probeCompatPacmanPackages` / `probeSelfLdd` / `Updater` (`commandOutputRunnerFor(runner)` adapts a runner to `CommandOutputRunner`). In tests:
+
+```dart
+import 'package:maprisma_core_kit/testing.dart';
+
+final fake = FakeProcessRunner()..prints('hyprctl', '{"int": 12}');
+expect(await HyprRounding(processRunner: fake, environment: const {}).read(), 12);
+```
+
+`describeError(error, language: 'de')` gives one translated sentence (`fmt:` formats the English template with an app's own catalog instead). An app's error type joins in by implementing `MaprismaErrorLike` (`String get code`, `String? get userMessage`) without changing its type.
+
+### Double-click guard
+
+```dart
+final _start = AsyncAction(onError: (e, message) => toast(message), language: () => currentLanguage);
+// dispose() it with the State
+AsyncActionBuilder(
+  action: _start,
+  builder: (context, busy, run) => FilledButton(onPressed: busy ? null : () => run(_startSession), child: Text(tr('Start'))),
+)
+```
+
+### Error handlers and log
+
+```dart
+WidgetsFlutterBinding.ensureInitialized();
+installMaprismaErrorHandlers(appId: 'maprisma-chords');
+```
+
+`FlutterError.onError` logs and then hands the error to the handler that was there (Flutter's presentation stays as it was); `PlatformDispatcher.instance.onError` logs uncaught async errors, in debug mode also prints them with the stack, and returns `true`. No `runZonedGuarded`. The log is `$XDG_STATE_HOME/<appId>/errors.log`: folder `0700` (an existing folder is set to `0700`), file `0600`, written with `PrivateFolder.append` (never through a symlink, only an own file with one link), rotated to `errors.log.1` at 256 KB, entries cut at 32 KB, an error while logging is dropped. Error texts may hold paths or URLs: the file stays private and is never uploaded.
+
+### F12 screenshots
+
+```dart
+late final _shots = F12Screenshots(
+  windowShot: windowShot, navigator: _navigator, messenger: _messenger,
+  appName: 'Maprisma Chords', filePrefix: 'maprisma-chords',
+  folder: () => widget.screenshots, enabled: () => settings['screenshot_key'] != false,
+  language: () => currentLanguage,
+);
+// initState: _shots.attach();   dispose: _shots.detach();
+```
+
+Same picture, dialog and snack bars as the Chords / Mail / Price Watch copies (the texts come from the kit's catalog, the Chords / Price Watch wording); "The window drew nothing." no longer shows a "Bad state:" prefix.
+
+## Linux runner headers (0.5.1)
+
+`runner/desktop_session.h` (`maprisma_on_hyprland()`, byte-identical to the apps' copies) and `runner/maprisma_window.h` (all `static inline`, so a runner using only some of them still builds with `-Wall -Werror`; C and C++):
+
+| Helper | Replaces the app's |
+| --- | --- |
+| `maprisma_size_monitor(window)` | `size_monitor` |
+| `maprisma_resize_clamped(window, w, h, min_w, min_h)` | `resize_clamped` (min size now a parameter: 420x320 most apps, 600x540 Radio) |
+| `maprisma_window_size(window, &w, &h)` / `maprisma_window_geometry(window)` (FlValue map `{width, height, free}`) | `window_geometry`; all 5 GDK tiled flags count, so a KDE/COSMIC half-screen snap is no longer saved as the user's size (Radio/Chords behaviour, a fix for the 8 one-flag apps) |
+| `maprisma_set_header_colors(bg, fg, border)` / `maprisma_hex_arg(map, key)` | the 3-argument `set_header_colors` / `hex_arg` (Settings, Theme, Radio, Chords; Narrator and Video Translator keep theirs) |
+
+Copy both files into `linux/runner/` (define `MAPRISMA_WINDOW_NO_FLUTTER` before the include to leave out the `FlValue` helpers). `tools/check-runner.py <app repos…>` lists every `linux/runner` folder and whether each header is there and byte-identical (`--require maprisma_window.h` makes a missing one fail; exit 1 on any difference or symlink).
 
 ## Consuming in a Maprisma app
 
@@ -109,6 +181,8 @@ flutter pub get && flutter analyze
 (cd packages/maprisma_ui && flutter test)
 python3 -m unittest discover -s tools -p 'test_*.py'
 ```
+
+Run tests without a display (`unset DISPLAY WAYLAND_DISPLAY`).
 
 ## License
 

@@ -13,9 +13,11 @@ import 'dart:io';
 
 import 'package:path/path.dart' as p;
 
+import '../clock/clock.dart';
 import '../files/paths.dart';
 import '../files/private_files.dart' show readRegularBytes;
 import '../process/bounded.dart';
+import '../process/runner.dart';
 
 /// Filesystem roots used by [desktopLook] and [readDesktopLook] (overridable in tests).
 final class LookPaths {
@@ -40,7 +42,8 @@ final class LookPaths {
 }
 
 /// Runs a desktop helper process (`hyprctl`, `gsettings`) and returns its stdout
-/// when it exits 0 within [timeout], else `null`.
+/// when it exits 0 within [timeout], else `null`. New code passes a [ProcessRunner]
+/// (`processRunner:`) instead.
 typedef DesktopCommandRun = Future<String?> Function(List<String> args, Duration timeout);
 
 /// Backwards-compatible typedef alias for [DesktopCommandRun].
@@ -49,18 +52,23 @@ typedef HyprctlRun = DesktopCommandRun;
 /// Reads GTK's interface and monospace fonts via `gsettings`, cached for [every].
 final class GtkFonts {
   GtkFonts({
-    DesktopCommandRun? run,
+    @Deprecated('Pass processRunner (a ProcessRunner) instead.') DesktopCommandRun? run,
+    ProcessRunner? processRunner,
     Map<String, String>? environment,
     this.every = const Duration(seconds: 30),
     this.timeout = const Duration(seconds: 3),
-    DateTime Function()? clock,
-  }) : _run = run ?? _processRun(environment ?? Platform.environment, 'gsettings'),
-       _clock = clock ?? DateTime.now;
+    Clock? clock,
+  }) : _run =
+           run ??
+           (processRunner == null
+               ? _processRun(environment ?? Platform.environment, 'gsettings')
+               : _runnerRun(processRunner, environment ?? Platform.environment, 'gsettings')),
+       _clock = clock ?? systemClock;
 
   static final shared = GtkFonts();
 
   final DesktopCommandRun _run;
-  final DateTime Function() _clock;
+  final Clock _clock;
   final Duration every;
   final Duration timeout;
   DateTime? _asked;
@@ -97,18 +105,23 @@ final class GtkFonts {
 /// Reads Hyprland's window corner rounding (`hyprctl -j getoption decoration:rounding`), cached for [every].
 final class HyprRounding {
   HyprRounding({
-    DesktopCommandRun? run,
+    @Deprecated('Pass processRunner (a ProcessRunner) instead.') DesktopCommandRun? run,
+    ProcessRunner? processRunner,
     Map<String, String>? environment,
     this.every = const Duration(seconds: 30),
     this.timeout = const Duration(seconds: 2),
-    DateTime Function()? clock,
-  }) : _run = run ?? _processRun(environment ?? Platform.environment, 'hyprctl'),
-       _clock = clock ?? DateTime.now;
+    Clock? clock,
+  }) : _run =
+           run ??
+           (processRunner == null
+               ? _processRun(environment ?? Platform.environment, 'hyprctl')
+               : _runnerRun(processRunner, environment ?? Platform.environment, 'hyprctl')),
+       _clock = clock ?? systemClock;
 
   static final shared = HyprRounding();
 
   final DesktopCommandRun _run;
-  final DateTime Function() _clock;
+  final Clock _clock;
   final Duration every;
   final Duration timeout;
   DateTime? _asked;
@@ -158,6 +171,20 @@ int? parseHyprRounding(String text) {
     return null;
   }
 }
+
+/// An injected [ProcessRunner] is called directly with the bare program name (no disk scan of
+/// `PATH`, so a fake runner works without any file); a missing program is its start error.
+DesktopCommandRun _runnerRun(ProcessRunner runner, Map<String, String> environment, String program) =>
+    (args, timeout) async {
+      final out = await runner.run(
+        [program, ...args],
+        timeout: timeout,
+        maxBytes: 64 * 1024,
+        environment: environment,
+        includeParentEnvironment: false,
+      );
+      return out.ok ? out.stdout : null;
+    };
 
 DesktopCommandRun _processRun(Map<String, String> environment, String program) => (args, timeout) async {
   String? exe;

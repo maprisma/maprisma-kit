@@ -7,6 +7,7 @@ import 'dart:typed_data';
 import '../files/paths.dart';
 import '../files/private_files.dart' show readRegularBytes;
 import '../process/bounded.dart';
+import '../process/runner.dart';
 import 'desktop_look.dart' show kdeIniValue;
 
 /// Rule 5a: a main window opens at the size the user last gave it. The runner reports the
@@ -235,18 +236,20 @@ final class WindowPlaceKeeper {
     required this.save,
     this.every = const Duration(seconds: 2),
     Map<String, String>? environment,
-    Future<ProcessResult> Function(List<String> args)? run,
+    @Deprecated('Pass processRunner (a ProcessRunner) instead.') Future<ProcessResult> Function(List<String> args)? run,
+    ProcessRunner? processRunner,
     int? processId,
     Object? Function(String)? decodeJson,
     Duration restoreDelay = const Duration(milliseconds: 50),
     bool? useSocket,
   }) : _saved = saved,
        _env = environment ?? Platform.environment,
-       _run = run ?? _hyprctl,
+       _run = run ?? (processRunner == null ? _hyprctl : _hyprctlVia(processRunner)),
        _pid = processId ?? pid,
        _decode = decodeJson ?? jsonDecode,
        _restoreDelay = restoreDelay,
-       _useSocket = useSocket ?? (run == null);
+       // an injected runner (old or new) means a test: never the live Hyprland socket
+       _useSocket = useSocket ?? (run == null && processRunner == null);
 
   final Future<void> Function(int x, int y) save;
   final Duration every;
@@ -494,6 +497,14 @@ Future<String?> _queryHyprSocket(
 
 /// `hyprctl [args]` bounded in bytes and time ([readBoundedText]: killed when a bound is hit, so
 /// a stalled `hyprctl` never piles up behind periodic sampling), as a [ProcessResult].
+/// `hyprctl [args]` through [runner] (same bounds as [_hyprctl]), as a [ProcessResult].
+Future<ProcessResult> Function(List<String> args) _hyprctlVia(ProcessRunner runner) => (args) async {
+  final out = await runner.run(['hyprctl', ...args], maxBytes: _maxHyprctlBytes, timeout: const Duration(seconds: 2));
+  // not ok (not started, timed out, cut off or a failing code) is never exit code 0
+  final code = out.ok ? 0 : (out.exitCode == null || out.exitCode == 0 ? 1 : out.exitCode!);
+  return ProcessResult(0, code, out.ok ? out.stdout : '', out.stderr);
+};
+
 Future<ProcessResult> _hyprctl(List<String> args) async {
   final out = await readBoundedText(
     ['hyprctl', ...args],
@@ -507,12 +518,14 @@ Future<ProcessResult> _hyprctl(List<String> args) async {
 Future<bool> hyprlandSizeNotUsers({
   Map<String, String>? environment,
   int? processId,
-  Future<ProcessResult> Function()? clients,
+  @Deprecated('Pass processRunner (a ProcessRunner) instead.') Future<ProcessResult> Function()? clients,
+  ProcessRunner? processRunner,
 }) async {
   final env = environment ?? Platform.environment;
   if (!_hyprlandDesktop(env)) return false;
+  final ask = clients ?? () => (processRunner == null ? _hyprctl : _hyprctlVia(processRunner))(['-j', 'clients']);
   try {
-    final result = await (clients ?? () => _hyprctl(['-j', 'clients']))().timeout(const Duration(seconds: 2));
+    final result = await ask().timeout(const Duration(seconds: 2));
     if (result.exitCode != 0) return false;
     return hyprNotUsers(result.stdout.toString(), processId ?? pid) ?? false;
   } on Object {

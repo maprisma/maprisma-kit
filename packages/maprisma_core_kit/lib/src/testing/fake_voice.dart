@@ -1,19 +1,22 @@
+// A fake `maprisma-voice` on a temporary PATH for the voice tests (the kit's copy of the class the
+// apps had in test/voice_fake.dart; the canonical script is maprisma/dictation clients/flutter/test). It answers `status --json` from status.json and plays
+// a dictation: started, listening, a level, a partial; then reads stdin: `finish` → final text
+// (final.txt) and closed finished; `cancel` or a closed stdin → cancelled. It records its
+// arguments (args.log) and every stdin line (stdin.log). Nothing real is touched: HOME is a
+// temporary folder too.
+
 import 'dart:io';
 
-import 'package:maprisma_core_kit/ai.dart';
-import 'package:maprisma_core_kit/files.dart';
+import '../ai/voice_input.dart';
+import '../files/private_files.dart' show chmodPath;
 
+/// A fake `maprisma-voice` program for [VoiceInput] tests (pure Dart, no `WidgetTester`).
 final class FakeVoice {
   FakeVoice._(this.dir);
   final Directory dir;
 
-  static Future<FakeVoice> create({
-    bool ready = true,
-    bool enabled = true,
-    String finalText = 'hello world',
-    bool typed = false,
-  }) async {
-    final dir = await Directory.systemTemp.createTemp('kit-fake-voice-');
+  static Future<FakeVoice> create({bool ready = true, bool enabled = true, String finalText = 'hello world', bool typed = false}) async {
+    final dir = await Directory.systemTemp.createTemp('fake-voice-');
     final bin = Directory('${dir.path}/bin')..createSync();
     Directory('${dir.path}/home').createSync();
     final fake = FakeVoice._(dir);
@@ -74,18 +77,22 @@ exit 1
     VoiceInput.forget();
   }
 
+  /// What the next dictation hears (sync: usable inside testWidgets).
   void result(String text, {bool typed = false}) {
     File('${dir.path}/final.txt').writeAsStringSync(text);
     File('${dir.path}/typed').writeAsStringSync(typed ? 'true' : 'false');
   }
 
+  /// `status --json` never answers (it writes its pid to status.pid first).
   void hangStatus() {
     File('${dir.path}/hang-status').writeAsStringSync('1');
     VoiceInput.forget();
   }
 
+  /// The next dictation never reads stdin and never ends by itself (pid in dictate.pid).
   void deaf() => File('${dir.path}/deaf').writeAsStringSync('1');
 
+  /// The pid a hanging fake wrote, and whether that process still runs (not a zombie).
   int? pid(String name) {
     final f = File('${dir.path}/$name');
     return f.existsSync() ? int.tryParse(f.readAsStringSync().trim()) : null;
@@ -102,6 +109,7 @@ exit 1
     }
   }
 
+  /// The next dictation fails to start.
   void failStart() => File('${dir.path}/fail').writeAsStringSync('1');
 
   List<String> get args {
