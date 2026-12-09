@@ -1,16 +1,21 @@
 name: maprisma_ui
 description: Shared Flutter desktop UI primitives for the Maprisma Linux app family (window style, window controls, COSMIC settings layout, controls, dictation mic button, self-update UI).
 publish_to: none
-version: 0.4.3
+version: 0.5.0
 
 environment:
-  sdk: '>=3.8.0 <4.0.0'
+  sdk: ^3.9.0
+resolution: workspace
 
 dependencies:
   flutter:
     sdk: flutter
   maprisma_core_kit:
-    path: ../maprisma_core_kit
+    git:
+      url: https://github.com/maprisma/maprisma-kit.git
+      path: packages/maprisma_core_kit
+      tag_pattern: v{{version}}
+    version: ^0.5.0
 
 dev_dependencies:
   flutter_lints: ^6.0.0

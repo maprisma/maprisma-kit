@@ -1,0 +1,12 @@
+# Pub workspace for local development of the kit packages (Dart >= 3.6).
+# Consumers never depend on this file: they use the packages via git with
+# `tag_pattern: v{{version}}` (see README "Consuming in a Maprisma app").
+name: maprisma_kit_workspace
+publish_to: none
+
+environment:
+  sdk: ^3.9.0
+
+workspace:
+  - packages/maprisma_core_kit
+  - packages/maprisma_ui

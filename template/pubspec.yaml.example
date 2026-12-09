@@ -1,16 +1,23 @@
-# Example dependencies block for a Maprisma Flutter app pubspec.yaml.
-# Pin the full 40-char commit SHA (run `tools/bump-kit.py <tag> <repo>` to update automatically)
-# so Dart pub unifies maprisma_ui's transitive path dependency on maprisma_core_kit cleanly.
+# Example dependencies block for a Maprisma Flutter app pubspec.yaml (kit >= 0.5.0).
+# Depend on a version range: pub picks the newest matching vX.Y.Z tag and keeps the
+# resolved commit in pubspec.lock. Never pin `ref: <sha>`: it cannot be unified with
+# maprisma_ui's own tag_pattern dependency on maprisma_core_kit.
+# Update with: python3 tools/bump-kit.py consumers X.Y.Z <repo> --write
+environment:
+  sdk: ^3.9.0 # tag_pattern needs Dart 3.9
+
 dependencies:
   flutter:
     sdk: flutter
   maprisma_core_kit:
     git:
       url: https://github.com/maprisma/maprisma-kit.git
-      ref: 0000000000000000000000000000000000000000 # v0.1.0
       path: packages/maprisma_core_kit
+      tag_pattern: v{{version}}
+    version: ^0.5.0
   maprisma_ui:
     git:
       url: https://github.com/maprisma/maprisma-kit.git
-      ref: 0000000000000000000000000000000000000000 # v0.1.0
       path: packages/maprisma_ui
+      tag_pattern: v{{version}}
+    version: ^0.5.0

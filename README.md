@@ -32,24 +32,30 @@ Depends on `flutter` and `maprisma_core_kit`. Widgets read corner radii and opti
 
 ## Consuming in a Maprisma app
 
-Pin the **full 40-character commit SHA** of a release tag in your app's `pubspec.yaml` (see [`template/pubspec.yaml.example`](template/pubspec.yaml.example)).
-
-> **Why a full commit SHA instead of a tag name?**
-> `maprisma_ui` depends on `maprisma_core_kit` via a relative `path: ../maprisma_core_kit`. When Dart `pub` resolves a `git:` dependency with an internal relative `path:`, it rewrites that transitive dependency to the resolved 40-character commit SHA. If `<app>_core` also depends directly on `maprisma_core_kit` via `git:`, using the same 40-character commit SHA ensures Dart `pub` unifies both references cleanly (a symbolic tag like `v0.1.0` or `HEAD` would conflict with the resolved SHA).
+Since 0.5.0 apps depend on a **version range** of a release tag (see [`template/pubspec.yaml.example`](template/pubspec.yaml.example)). The app and every `<app>_core` package that depends on the kit need `environment: sdk: ^3.9.0` (or newer) for `tag_pattern`.
 
 ```yaml
+environment:
+  sdk: ^3.9.0
+
 dependencies:
   maprisma_core_kit:
     git:
       url: https://github.com/maprisma/maprisma-kit.git
-      ref: <40-char-commit-sha> # v0.1.0
       path: packages/maprisma_core_kit
+      tag_pattern: v{{version}}
+    version: ^0.5.0
   maprisma_ui:
     git:
       url: https://github.com/maprisma/maprisma-kit.git
-      ref: <40-char-commit-sha> # v0.1.0
       path: packages/maprisma_ui
+      tag_pattern: v{{version}}
+    version: ^0.5.0
 ```
+
+`pub get` picks the newest `vX.Y.Z` tag inside the range and records the resolved commit in `pubspec.lock`, so builds stay reproducible; `flutter pub upgrade maprisma_core_kit maprisma_ui` moves to a newer compatible tag. `maprisma_ui` itself depends on `maprisma_core_kit` the same way, so app and `_core` package unify on one kit version.
+
+> **Do not pin `ref: <sha>` any more.** A `ref:` dependency cannot be unified with `maprisma_ui`'s `tag_pattern` dependency on `maprisma_core_kit` and fails version solving. For an exact version use `version: 0.5.0` (without `^`) together with `tag_pattern`.
 
 ### Local development workflow
 
@@ -63,18 +69,31 @@ dependency_overrides:
     path: /mnt/Data/Projects/maprisma-kit/packages/maprisma_ui
 ```
 
-To bump the pinned `ref:` across multiple Maprisma app repos after tagging a release (automatically resolves a tag to its 40-char commit SHA):
+### Releasing a kit version
+
+`tools/bump-kit.py` does every step as a dry run unless `--write` is given:
 
 ```bash
-python3 tools/bump-kit.py v0.1.0 /mnt/Data/Projects/maprisma-my-apps /mnt/Data/Projects/maprisma-mail
+python3 tools/bump-kit.py release 0.5.1 --write   # both package versions, maprisma_ui's maprisma_core_kit range, CHANGELOG stub
+# edit CHANGELOG.md, run the checks, commit
+python3 tools/bump-kit.py tag 0.5.1 --write       # annotated tag v0.5.1 on HEAD (never pushes)
+git push origin main v0.5.1
+python3 tools/bump-kit.py consumers 0.5.1 /mnt/Data/Projects            # list what would change
+python3 tools/bump-kit.py consumers 0.5.1 /mnt/Data/Projects --write    # tag_pattern + ^0.5.1, SDK >= 3.9
 ```
+
+`consumers` also accepts single repos or `pubspec.yaml` files, `--exact` (writes `version: X.Y.Z`) and `--url` (e.g. a local `file://` mirror for checks before pushing a tag). It skips `dist/`, `.flutter-previews/`, `build/`, `.dart_tool/` and the kit itself. Tests: `python3 -m unittest discover -s tools -p 'test_*.py'`.
 
 ## Running checks
 
+The kit root is a pub workspace (`resolution: workspace` in both packages): one `pub get` at the root resolves both packages together (one root `pubspec.lock`; `maprisma_ui` uses the local `maprisma_core_kit`). Use Flutter's bundled `dart`, a standalone Dart SDK cannot resolve the Flutter package.
+
 ```bash
 export PATH="/mnt/Data/flutter/bin:$PATH"
-(cd packages/maprisma_core_kit && dart pub get && dart analyze && dart test)
-(cd packages/maprisma_ui && flutter pub get && flutter analyze && flutter test)
+flutter pub get && flutter analyze
+(cd packages/maprisma_core_kit && dart test)
+(cd packages/maprisma_ui && flutter test)
+python3 -m unittest discover -s tools -p 'test_*.py'
 ```
 
 ## License

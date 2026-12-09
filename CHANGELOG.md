@@ -5,6 +5,18 @@ All notable changes to `maprisma-kit` (`maprisma_core_kit` and `maprisma_ui`) ar
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.0] - 2026-12-09
+
+### Changed
+- **Version ranges instead of commit pins.** Apps now depend on the kit with `git: {url, path, tag_pattern: v{{version}}}` + `version: ^0.5.0` (Dart pub picks the newest matching `vX.Y.Z` tag; `pubspec.lock` keeps the resolved commit, so builds stay reproducible). `ref: <40-char sha>` pins no longer work together with `maprisma_ui` 0.5.0 and must be replaced (`tools/bump-kit.py consumers 0.5.0 <repos> --write`).
+- `maprisma_ui` depends on `maprisma_core_kit` the same way (`tag_pattern: v{{version}}`, `version: ^0.5.0`) instead of `path: ../maprisma_core_kit`, which conflicted with the apps' own tag_pattern dependency.
+- SDK lower bound `^3.9.0` (needed for `tag_pattern`) in both packages; apps and their `*_core` packages that depend on the kit need it too.
+- Kit root `pubspec.yaml` is a pub workspace (`resolution: workspace` in both packages) for local development: one root `pubspec.lock` instead of one per package, and `dart pub get` inside the kit needs Flutter's bundled `dart`.
+- `tools/bump-kit.py` rewritten: `release X.Y.Z` (both package versions, `maprisma_ui`'s `maprisma_core_kit` range and a CHANGELOG stub in lockstep), `tag X.Y.Z` (annotated `vX.Y.Z`, never pushes), `consumers X.Y.Z <paths>` (tag_pattern + `^X.Y.Z`, `--exact` for `X.Y.Z`, raises SDK bounds below 3.9.0, any order of `url`/`path`/`ref`, skips `dist/`, `.flutter-previews/`, `build/`, `.dart_tool/`). All commands are dry runs unless `--write`. Tests in `tools/test_bump_kit.py`.
+
+### Added
+- `docs/phase3-plan.md`: the reviewed plan for kit phase 3 (Flutter side).
+
 ## [0.4.3] - 2026-12-08
 
 ### Added
