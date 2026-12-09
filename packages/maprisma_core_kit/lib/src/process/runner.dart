@@ -155,8 +155,10 @@ final class BoundedProcessRunner implements ProcessRunner {
       stopReading();
       return result(null, timedOut: true);
     }
-    // a child that keeps the pipes open after the program ended leaves no reader behind
-    final drain = truncated ? const Duration(seconds: 1) : left();
+    // a child that keeps the pipes open after the program ended leaves no reader behind; after a
+    // cut-off at most 1 s more, and never past the caller's deadline
+    final rest = left();
+    final drain = truncated && rest > const Duration(seconds: 1) ? const Duration(seconds: 1) : rest;
     await Future.wait(streams).timeout(drain, onTimeout: () {
       stopReading();
       return const [];

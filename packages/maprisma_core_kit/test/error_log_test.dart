@@ -157,6 +157,56 @@ void main() {
       expect(log.writing, isFalse);
     });
 
+    test('a hard-linked errors.log is refused, never rotated away', () {
+      final dir = Directory('${home.state}/app')..createSync(recursive: true);
+      final other = File('${home.path}/other')..writeAsStringSync('o' * 400);
+      chmodPath(other.path, 0x180); // 0600: refused by the link count, not by a loose mode
+      expect(Process.runSync('ln', [other.path, '${dir.path}/errors.log']).exitCode, 0);
+      final log = ErrorLog(dir.path, maxBytes: 300);
+      expect(log.write('x', null), isFalse);
+      expect(File('${dir.path}/errors.log.1').existsSync(), isFalse);
+      expect(File('${dir.path}/errors.log').readAsStringSync(), 'o' * 400);
+      expect(other.readAsStringSync(), 'o' * 400);
+    });
+
+    test('a symlinked errors.log is refused even when its size would trigger a rotation', () {
+      final dir = Directory('${home.state}/app')..createSync(recursive: true);
+      final target = File('${home.path}/${'t' * 40}')..writeAsStringSync('keep');
+      Link('${dir.path}/errors.log').createSync(target.path);
+      final log = ErrorLog(dir.path, maxBytes: 120);
+      expect(log.write('e' * 90, null), isFalse);
+      expect(File('${dir.path}/errors.log.1').existsSync(), isFalse);
+      expect(Link('${dir.path}/errors.log').existsSync(), isTrue);
+      expect(target.readAsStringSync(), 'keep');
+    });
+
+    test('a directory named errors.log is refused, never rotated', () {
+      final dir = Directory('${home.state}/app/errors.log')..createSync(recursive: true);
+      File('${dir.path}/inside').writeAsStringSync('i' * 500);
+      chmodPath(dir.path, 0x1c0); // 0700: refused as a directory, not by a loose mode
+      final log = ErrorLog('${home.state}/app', maxBytes: 10);
+      expect(log.write('x', null), isFalse);
+      expect(Directory('${home.state}/app/errors.log.1').existsSync(), isFalse);
+      expect(dir.existsSync(), isTrue);
+    });
+
+    test('a loose 0644 errors.log is tightened before it is rotated (errors.log.1 is 0600)', () {
+      final dir = Directory('${home.state}/app')..createSync(recursive: true);
+      final file = File('${dir.path}/errors.log')..writeAsStringSync('old ' * 100);
+      chmodPath(file.path, 0x1a4);
+      final log = ErrorLog(dir.path, maxBytes: 300);
+      expect(log.write('new', null), isTrue);
+      final old = File('${dir.path}/errors.log.1');
+      expect(old.readAsStringSync(), 'old ' * 100);
+      expect(old.statSync().mode & 0x1ff, 0x180);
+      expect(file.statSync().mode & 0x1ff, 0x180);
+      expect(file.readAsStringSync(), contains('new'));
+      // a loose file that is not rotated is tightened too
+      chmodPath(file.path, 0x1b6); // 0666
+      expect(log.write('more', null), isTrue);
+      expect(file.statSync().mode & 0x1ff, 0x180);
+    });
+
     test('never through a symlink; a failure gives false and throws nothing', () {
       final target = File('${home.path}/target')..writeAsStringSync('keep');
       Directory('${home.state}/app').createSync(recursive: true);

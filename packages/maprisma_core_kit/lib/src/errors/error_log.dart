@@ -2,7 +2,7 @@ import 'dart:convert';
 
 import '../clock/clock.dart';
 import '../files/paths.dart' show xdgStateHome;
-import '../files/private_files.dart' show PrivateFolder;
+import '../files/private_files.dart' show PrivateFolder, fileOwnerUid;
 
 /// An app's private error log: `$XDG_STATE_HOME/<appId>/errors.log` (folder `0700`, file `0600`,
 /// written through [PrivateFolder]: never through a symlink, only a file of this account).
@@ -51,8 +51,15 @@ final class ErrorLog {
       final bytes = entry.length <= maxEntryBytes ? entry : _cut(entry);
       dir = PrivateFolder.open(folder);
       dir.restrictToOwner();
-      final size = dir.identity(fileName)?.size ?? 0;
-      if (size > 0 && size + bytes.length > maxBytes) dir.rename(fileName, oldFileName);
+      final existing = dir.identity(fileName);
+      if (existing != null) {
+        // only an own regular file with one link is ever rotated or written (never a symlink,
+        // a hard link to something else, a directory or someone else's file)
+        if (existing.mode & 0xf000 != 0x8000 || existing.uid != fileOwnerUid || existing.links != 1) return false;
+        // a loose mode is tightened first, so errors.log.1 is 0600 too
+        if (existing.mode & 0x3f != 0) dir.append(fileName, const []);
+        if (existing.size > 0 && existing.size + bytes.length > maxBytes) dir.rename(fileName, oldFileName);
+      }
       dir.append(fileName, bytes);
       return true;
     } on Object {

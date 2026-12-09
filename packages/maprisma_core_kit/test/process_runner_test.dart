@@ -45,13 +45,46 @@ void main() {
       expect(out.timedOut, isFalse);
     });
 
-    test('timeout kills the program: exitCode null, timedOut', () async {
+    test('timeout kills the program: exitCode null, timedOut, the process is gone', () async {
+      final dir = await Directory.systemTemp.createTemp('kit-runner-');
+      addTearDown(() => dir.delete(recursive: true));
       final clock = Stopwatch()..start();
-      final out = await runner.run(['sh', '-c', 'echo started; exec sleep 30'], timeout: const Duration(milliseconds: 400));
+      final out = await runner.run(
+        ['sh', '-c', 'echo \$\$ > "\$1"; exec sleep 30', 'sh', '${dir.path}/pid'],
+        timeout: const Duration(milliseconds: 400),
+      );
       expect(clock.elapsed, lessThan(const Duration(seconds: 5)));
       expect(out.exitCode, isNull);
       expect(out.timedOut, isTrue);
       expect(out.ok, isFalse);
+      final pid = int.parse(File('${dir.path}/pid').readAsStringSync().trim());
+      addTearDown(() => Process.killPid(pid, ProcessSignal.sigkill));
+      var gone = false;
+      for (var i = 0; i < 40 && !gone; i++) {
+        gone = !FakeVoice.running(pid);
+        if (!gone) await Future<void>.delayed(const Duration(milliseconds: 50));
+      }
+      expect(gone, isTrue, reason: 'sleep (pid $pid) still runs after the timeout');
+    });
+
+    test('after a cut-off, a child holding the pipes never keeps the run past the deadline', () async {
+      final dir = await Directory.systemTemp.createTemp('kit-runner-');
+      addTearDown(() => dir.delete(recursive: true));
+      final clock = Stopwatch()..start();
+      final out = await runner.run(
+        ['sh', '-c', 'sleep 30 & echo \$! > "\$1"; yes', 'sh', '${dir.path}/pid'],
+        timeout: const Duration(milliseconds: 200),
+        maxBytes: 100,
+      );
+      final took = clock.elapsed;
+      final pidFile = File('${dir.path}/pid');
+      if (pidFile.existsSync()) {
+        final pid = int.tryParse(pidFile.readAsStringSync().trim());
+        if (pid != null) Process.killPid(pid, ProcessSignal.sigkill);
+      }
+      expect(out.truncated, isTrue);
+      expect(out.exitCode, isNull);
+      expect(took, lessThan(const Duration(milliseconds: 700)), reason: 'took $took for a 200 ms timeout');
     });
 
     test('stdout over maxBytes: killed, truncated, text up to the limit kept', () async {
