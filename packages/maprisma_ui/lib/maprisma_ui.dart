@@ -6,6 +6,7 @@ export 'controls.dart';
 export 'errors.dart';
 export 'screenshot.dart';
 export 'settings.dart';
+export 'skin.dart';
 export 'update.dart';
 export 'voice.dart';
 export 'window.dart';

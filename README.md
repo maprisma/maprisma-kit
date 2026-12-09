@@ -19,6 +19,7 @@ Safe for `<app>_core` backend/CLI packages and background isolates. Depends only
 | `package:maprisma_core_kit/desktop.dart` | `desktopLook` / `readDesktopLook` (COSMIC v1/v2 RON, Hyprland/Maprisma Shell `scheme.json`, KDE `kdeglobals`, `HyprRounding`, `GtkFonts`), `window_style_data.dart` (`windows.json` reader/writer/resolver), `window_size_store.dart` (`parseWindowSize`, `sizeToSave`, `WindowSizeKeeper`, `WindowPlaceKeeper`, `tiledByMaprismaTiling`). |
 | `package:maprisma_core_kit/ai.dart` | `helpers_catalog.dart` (Maprisma AI helpers catalog + built-in fallback; since 0.3.4 a prompt never goes into process arguments, which other local users can read in `/proc`: every helper reads it on stdin (`catalogAskStdin(prompt, helper: h)`; agy as one stream-json user message, its answer via `catalogAskAnswer(h, stdout)`, see `catalogAskFormat`), `parseHelpersCatalog` drops entries with `{prompt}` or without `stdin: true`, `catalogAskArgv` throws `ArgumentError` for such a helper; shipped catalog version 4, so an older installed `helpers.json` with prompts in argv is not used; since 0.3.5 version 7: Copilot also gets `--deny-tool=read --disable-builtin-mcps`, so Maprisma 2.2.5's version 6 file without them is not used), `shared_ai.dart` (`maprisma-ai/settings.json` locked atomic store; helper order shared by every app: `isLocalServerHelperId` (only `llama:` / `lmstudio:`; since 0.3.3 never `ollama:`, which can forward to a cloud model), `isOllamaServerHelperId`, `sharedHelperTier`, `orderSharedHelperIds`, `automaticSharedOrder`, `resolveSharedHelper`: Automatic is llama-server / LM Studio first, then Ollama, AI agents last; a chosen helper that is not ready is never replaced), `voice_input.dart` (`maprisma-voice` client). |
 | `package:maprisma_core_kit/screenshot.dart` | Parameterized F12 screenshot & companion `.txt` note saver backed by `PrivateFolder`. |
+| `package:maprisma_core_kit/skin.dart` | App Skin ids (0.7.0): `skinKey`, `appSkins`, `normalizeSkin`, `skinLabel(skin, tr)`. |
 | `package:maprisma_core_kit/i18n.dart` | `MaprismaI18n`, `maprismaLanguages` (`en`, `de`, `fr`, `es`, `it`, `pt`, `nl`, `pl`), `normalizeLanguageCode`, `systemLanguage`, `formatTemplate`. |
 
 ### `packages/maprisma_ui` (Flutter desktop UI)
@@ -32,6 +33,7 @@ Depends on `flutter` and `maprisma_core_kit`. Widgets read corner radii and opti
 | `package:maprisma_ui/update.dart` | The core kit's `update.dart` + clock, `UpdateHeaderButton` & co., `UpdaterStarter` (0.6.0). |
 | `package:maprisma_ui/testing.dart` | Tests only: `FakeWindowChannel` (in-memory `WindowChannelApi`). |
 | `package:maprisma_ui/settings.dart` | COSMIC-style `SettingsMetrics`, `pageTitleStyle`, `SettingsTitle`, `SettingsPage`, `SettingsSection`, `SettingsItem` (`SettingsRow`), `SettingsToggle`, `SettingsChoice`, `SettingsSlider`, `MaprismaStyleExtension`. |
+| `package:maprisma_ui/skin.dart` | App Skins (0.7.0): the core kit's ids + `AppSkinStyle`, `skinStyle`, `AppSkin` (`of`, deprecated aliases `AppSkinData` / `AppSkinTheme` / `AppSkinExtension`), `activeSkinStyle`, `skinSwatchDot`, `applySkin`, `SkinTweaks`, `SkinRecipe`, `SkinInputs`, `LookColors`. |
 | `package:maprisma_ui/controls.dart` | `SectionTitle`, `Hint`, `TabIntro`, `FoldCard`, `MaprismaStyleExtension`. |
 | `package:maprisma_ui/voice.dart` | Re-exports `voice_input.dart` + `MicButton`, `insertDictatedText`, `AuraRing`, `AuraPalette`, `AuraRingPainter`, `oklchOf`, `oklchColor`. |
 | `package:maprisma_ui/actions.dart` | `AsyncAction` (double-click guard: re-entry ignored, `busy` reset in `finally`, disposal-safe, `onError(error, message)` with `describeError`), `AsyncActionBuilder` (each call site keeps its own button), `guarded(fn)` for plain callbacks. |
@@ -129,6 +131,31 @@ late final updates = UpdaterStarter(given: widget.updater, create: makeUpdater, 
 ```
 
 `WindowSizeController` and `WindowPlaceController` take `environment:` / `processRunner:` / `processId:` for their default desktop checks, so tests use a private home (a `kwinrc` with Maprisma Tiling on or off) and a faked `hyprctl` instead of the real desktop. Each controller registers its own `WidgetsBindingObserver` in `start()` (metrics, lifecycle, platform brightness) and removes it in `dispose()`. `LookRefresher` reads on its timer, on a light/dark change and on `resumed` (not within 2 s of the last read); with `every` it also owns the `WindowStyleWatcher`. `UpdaterStarter` starts only an own updater, only with `startUpdater: true` and never under `FLUTTER_TEST`.
+
+## App Skins (0.7.0)
+
+The skin colours are the same in every app, but the apps lay them onto the theme in six ways. `applySkin` keeps each way (`SkinRecipe`) and the per-app differences (`SkinTweaks`), so an app replaces its `skin.dart` with a wrapper and looks exactly as before. Delete `skin.dart`, import `package:maprisma_ui/skin.dart`, keep the app's `applySkinToTheme` name as the wrapper:
+
+```dart
+// Mail, Price Watch
+ThemeData applySkinToTheme(ThemeData base, String? skin, {double? radius}) =>
+    applySkin(base, skin, radius: radius ?? base.extension<Corners>()?.radius ?? 12);
+```
+
+| App | `controlRadius:` | `tweaks:` | `desktopColors(...)` |
+| --- | --- | --- | --- |
+| Mail, Price Watch | – | `SkinTweaks()` | `()` merged |
+| Chords | – | `SkinTweaks(readableAccent: true)` | `()` merged |
+| My Apps | – | `SkinTweaks(inputs: SkinInputs.focusOnly, snackBarFontSize: 14, tooltipWait: Duration(milliseconds: 500), onLook: (c) => Look(bg: c.background, fg: c.foreground, accent: c.accent, muted: c.muted, dim: c.dim, selection: c.selection, selectionFg: c.selectionForeground, red: prev?.red ?? c.error, green: prev?.green ?? Color(0xff3a944a), yellow: prev?.yellow ?? Color(0xffc88800)))` with `prev = base.extension<Look>()` | `()` merged |
+| Settings | `base.extension<Corners>()?.control` | `SkinTweaks(recipe: SkinRecipe.panel, errorContrast: true, styleBorder: true)` | `(selectionMix: 0.28)` merged |
+| Theme | `base.extension<Corners>()?.control` | `SkinTweaks(recipe: SkinRecipe.panel, inputs: SkinInputs.untouched, hoverFocus: true, snackBarOnSelection: true, onLook: (c) => Look(…, red: prev?.red ?? c.error))` | `(selectionMix: 0.28)` merged |
+| Playground | – | `SkinTweaks(recipe: SkinRecipe.compact)` | `(extended: false)` replacing |
+| Launcher | – | `SkinTweaks(recipe: SkinRecipe.compact, inputs: SkinInputs.fillAndFocus)` | `(extended: false)` replacing |
+| Narrator (settings) | – | `SkinTweaks(recipe: SkinRecipe.narrator)` | `(extended: false)` |
+| Video Translator | – | `SkinTweaks(recipe: SkinRecipe.videoTranslator)` | `(extended: false)` |
+| Maprisma, agy | – | `SkinTweaks(recipe: SkinRecipe.rebuild, extraExtensions: [Corners(r), base.extension<AppFonts>() ?? const AppFonts()], sliderThumbShape: KnobShape(square: r <= 0))` with `r` the radius passed | `(extended: false)`; labels `skinLabel(skin, (s) => s)` |
+
+`toDesktopColors()` is gone on purpose: each app picks its `desktopColors(...)` call from the table. The exact wrappers are in `packages/maprisma_ui/test/skin_test.dart`, tested against verbatim copies of every app's old `skin.dart` (`test/skin_fixtures/`), which stay as regression references until the recipes are merged (a merge is a visible change and replaces the fixtures it affects).
 
 ## Linux runner headers (0.5.1)
 

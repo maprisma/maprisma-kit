@@ -5,6 +5,16 @@ All notable changes to `maprisma-kit` (`maprisma_core_kit` and `maprisma_ui`) ar
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.7.0] - 2026-12-09
+
+### Added
+- **App Skins (`maprisma_core_kit` `skin.dart`, `maprisma_ui` `skin.dart`)** from the 11 copies of the apps' `skin.dart`. Pure Dart in the core kit: `skinKey`, `appSkins` (`native`, `synthwave`, `cozy`, `terminal`, `disco`, `zen`), `normalizeSkin` (trimmed, lower-cased, missing/unknown → `native`), `skinLabel(skin, tr)` (no kit texts: the app's `tr` gets `Native`, `Synthwave`, …). In `maprisma_ui` (re-exports the ids): `AppSkinStyle` (the identical palette, value equality, `desktopColors({extended = true, selectionMix = 0.24})`: 5 keys to merge over the desktop colours or 3 keys, Settings/Theme `selectionMix: 0.28`), `skinStyle`, the `AppSkin` theme extension with `AppSkin.of(context)` and `activeSkinStyle(context)`, deprecated aliases `AppSkinData` / `AppSkinTheme` / `AppSkinExtension` (existing `Theme.of(context).extension<…>()` calls keep working), `skinSwatchDot(skin)` and `applySkin(base, skin, {radius, controlRadius, tweaks})`.
+- **`SkinTweaks`** pick the look an app has today, so it moves without a visible change: `recipe` (`SkinRecipe.classic` Mail/Price Watch/Chords/My Apps, `panel` Settings/Theme, `compact` Playground/Launcher, `narrator`, `videoTranslator`, `rebuild` Maprisma/agy: the six ways the copies lay the colours onto the theme), `inputs` (`SkinInputs.fillAndFocus` / `focusOnly` / `untouched`), `readableAccent` (Chords), `snackBarFontSize` + `tooltipWait` (My Apps), `hoverFocus` + `snackBarOnSelection` (Theme), `errorContrast` + `styleBorder` (Settings; `styleBorder` puts the skin border into `MaprismaStyleExtension`), `onLook(LookColors)` (apps build their own `Look`), `extraExtensions` (Maprisma's `Corners` / `AppFonts`) and `sliderThumbShape` (Maprisma's `KnobShape`). The per-app wrapper is in the README ("App Skins").
+- **Regression references**: `maprisma_ui/test/skin_fixtures/` holds verbatim copies of the 10 different app `skin.dart` files (Price Watch = Mail, agy = Maprisma); `skin_test.dart` compares `applySkin` + each app's tweaks with its copy for all 5 skins on 5 base themes × 4 radii, `ThemeData` field by field (diagnostics) plus `==`, the extensions, palette, desktop colours and labels.
+
+### Changed
+- `applySkin` always attaches `AppSkin` (Narrator, Video Translator and Maprisma had none: an addition, nothing drawn changes). `normalizeSkin` is lenient everywhere (Playground, Launcher, Narrator, Video Translator and Maprisma matched ids exactly, so a hand-edited `" Zen"` now means Zen there instead of Native).
+
 ## [0.6.0] - 2026-12-09
 
 ### Added

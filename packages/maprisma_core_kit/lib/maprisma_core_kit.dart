@@ -10,4 +10,5 @@ export 'i18n.dart';
 export 'net.dart';
 export 'process.dart';
 export 'screenshot.dart';
+export 'skin.dart';
 export 'update.dart';
