@@ -60,6 +60,7 @@ class FakeAskRunner implements AskRunnerApi {
     AskSession? session,
     double? temperature,
     Map<String, dynamic>? jsonSchema,
+    String jsonSchemaName = 'answer',
   }) async {
     final own = session == null;
     final current = session ?? begin();

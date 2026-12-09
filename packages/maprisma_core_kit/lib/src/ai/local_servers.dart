@@ -379,6 +379,7 @@ Future<Object?> localJson(
   bool? Function(int port)? trustPort,
   int maxBytes = 1024 * 1024,
   Set<String> allowedHosts = localHosts,
+  Future<void> Function(Socket socket, int port)? verifyPeer,
 ]) async {
   final trust = trustPort ?? portIsTrusted;
   if (!allowedHosts.contains(host) || port <= 0 || port >= 65536) return null;
@@ -400,6 +401,13 @@ Future<Object?> localJson(
         return;
       }
       socket = s;
+      if (verifyPeer != null) {
+        await verifyPeer(s, port);
+        if (timedOut) {
+          s.destroy();
+          return;
+        }
+      }
       s.add([...utf8.encode(head), ...data]);
       await for (final chunk in s) {
         reply.add(chunk);

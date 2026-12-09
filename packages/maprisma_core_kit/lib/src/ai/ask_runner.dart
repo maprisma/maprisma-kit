@@ -306,6 +306,7 @@ abstract interface class AskRunnerApi {
     AskSession? session,
     double? temperature,
     Map<String, dynamic>? jsonSchema,
+    String jsonSchemaName = 'answer',
   });
   Future<List<String>> release({String? keep});
 }
@@ -326,6 +327,7 @@ class AskRunner implements AskRunnerApi {
     this.enableDirectLocalLlm = true,
     this.rejectOllamaCloud = false,
     this.trustPort,
+    this.verifyPeer,
     this.debugLocalLlmPort,
   });
 
@@ -340,6 +342,7 @@ class AskRunner implements AskRunnerApi {
   final bool enableDirectLocalLlm;
   final bool rejectOllamaCloud;
   final bool? Function(int port)? trustPort;
+  final Future<void> Function(Socket socket, int port)? verifyPeer;
 
   /// Tests only: overrides the loopback port for direct model-server requests.
   final int? debugLocalLlmPort;
@@ -395,6 +398,7 @@ class AskRunner implements AskRunnerApi {
     AskSession? session,
     double? temperature,
     Map<String, dynamic>? jsonSchema,
+    String jsonSchemaName = 'answer',
   }) async {
     final own = session == null;
     final current = session ?? begin();
@@ -412,6 +416,7 @@ class AskRunner implements AskRunnerApi {
             timeout,
             temperature: temperature,
             jsonSchema: jsonSchema,
+            jsonSchemaName: jsonSchemaName,
           );
         }
       }
@@ -456,6 +461,7 @@ class AskRunner implements AskRunnerApi {
     Duration timeout, {
     double? temperature,
     Map<String, dynamic>? jsonSchema,
+    String jsonSchemaName = 'answer',
   }) async {
     await _unloading;
     if (_cancelled) throw AskError(_format('cancelled', const []));
@@ -491,6 +497,7 @@ class AskRunner implements AskRunnerApi {
         trustPort,
         maxLocalProbeBytes,
         const {localHost},
+        verifyPeer,
       );
       if (_cancelled) throw AskError(_format('cancelled', const []));
       if (!ollamaShowIsLocal(model, show)) {
@@ -519,7 +526,7 @@ class AskRunner implements AskRunnerApi {
             if (jsonSchema != null)
               'response_format': {
                 'type': 'json_schema',
-                'json_schema': {'name': 'answer', 'strict': true, 'schema': jsonSchema},
+                'json_schema': {'name': jsonSchemaName, 'strict': true, 'schema': jsonSchema},
               },
             'messages': [
               {'role': 'user', 'content': prompt},
@@ -542,6 +549,21 @@ class AskRunner implements AskRunnerApi {
       if (trust(port) != true) {
         s.destroy();
         throw AskError(_format('port {0} is not your model server: not used', [port]));
+      }
+      if (verifyPeer != null) {
+        try {
+          await verifyPeer!(s, port);
+        } on AskError {
+          s.destroy();
+          rethrow;
+        } on Object catch (e) {
+          s.destroy();
+          throw AskError('$e');
+        }
+        if (_cancelled) {
+          s.destroy();
+          throw AskError(_format('cancelled', const []));
+        }
       }
       socket = _activeSocket = s;
       s.add([...utf8.encode(head), ...data]);
@@ -746,30 +768,26 @@ class AskRunner implements AskRunnerApi {
       var errTail = <int>[];
       var errBytes = 0;
       var tooLong = false;
-      final outDone = proc.stdout
-          .listen((chunk) {
-            if (out.length + chunk.length > maxAnswerBytes) {
-              tooLong = true;
-              _killGroup(proc);
-            } else {
-              out.add(chunk);
-            }
-          })
-          .asFuture<void>()
-          .catchError((_) {});
-      final errDone = proc.stderr
-          .listen((chunk) {
-            errBytes += chunk.length;
-            if (errBytes > maxAnswerBytes) {
-              tooLong = true;
-              _killGroup(proc);
-              return;
-            }
-            errTail = [...errTail, ...chunk];
-            if (errTail.length > 4096) errTail = errTail.sublist(errTail.length - 4096);
-          })
-          .asFuture<void>()
-          .catchError((_) {});
+      final outSub = proc.stdout.listen((chunk) {
+        if (out.length + chunk.length > maxAnswerBytes) {
+          tooLong = true;
+          _killGroup(proc);
+        } else {
+          out.add(chunk);
+        }
+      });
+      final errSub = proc.stderr.listen((chunk) {
+        errBytes += chunk.length;
+        if (errBytes > maxAnswerBytes) {
+          tooLong = true;
+          _killGroup(proc);
+          return;
+        }
+        errTail = [...errTail, ...chunk];
+        if (errTail.length > 4096) errTail = errTail.sublist(errTail.length - 4096);
+      });
+      final outDone = outSub.asFuture<void>().catchError((_) {});
+      final errDone = errSub.asFuture<void>().catchError((_) {});
       proc.stdin.done.ignore();
       try {
         proc.stdin.add(catalog != null ? catalogAskStdin(prompt, helper: catalog) : utf8.encode(prompt));
@@ -792,12 +810,16 @@ class AskRunner implements AskRunnerApi {
           _killGroup(proc);
           await proc.exitCode;
           reaped = true;
+          unawaited(outSub.cancel().catchError((_) {}));
+          unawaited(errSub.cancel().catchError((_) {}));
           throw AskError(_format('cancelled', const []));
         }
         if (sw.elapsed > timeout) {
           _killGroup(proc);
           await proc.exitCode;
           reaped = true;
+          unawaited(outSub.cancel().catchError((_) {}));
+          unawaited(errSub.cancel().catchError((_) {}));
           throw AskError(_format('no answer in time', const []));
         }
         if (tooLong ||
@@ -806,11 +828,27 @@ class AskRunner implements AskRunnerApi {
           _killGroup(proc);
           await proc.exitCode;
           reaped = true;
+          unawaited(outSub.cancel().catchError((_) {}));
+          unawaited(errSub.cancel().catchError((_) {}));
           throw AskError(_format('the answer is too long', const []));
         }
       }
-      await outDone.timeout(const Duration(seconds: 2), onTimeout: () {});
-      await errDone.timeout(const Duration(seconds: 2), onTimeout: () {});
+      // Kill any descendant left in the helper's process group so holding stdout cannot stall us.
+      killProcessGroup(proc.pid, 9);
+      final remaining = timeout - sw.elapsed;
+      var drainTimedOut = false;
+      await Future.wait([outDone, errDone]).timeout(
+        remaining > Duration.zero ? remaining : Duration.zero,
+        onTimeout: () {
+          drainTimedOut = true;
+          return const <void>[];
+        },
+      );
+      if (drainTimedOut) {
+        unawaited(outSub.cancel().catchError((_) {}));
+        unawaited(errSub.cancel().catchError((_) {}));
+        throw AskError(_format('no answer in time', const []));
+      }
       if (_cancelled) throw AskError(_format('cancelled', const []));
       if (tooLong || (usesAnswerFile && _fileSize(answerFile) > maxAnswerBytes)) {
         throw AskError(_format('the answer is too long', const []));

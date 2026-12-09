@@ -256,6 +256,70 @@ providers:
       } on AskError catch (e) {
         expect(describeError(e), contains('not your model server'));
       }
+
+      // verifyPeer runs before any bytes are written to the socket.
+      final raw = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(raw.close);
+      final received = <int>[];
+      raw.listen((s) {
+        s.listen(received.addAll, onError: (_) {});
+      });
+      final peerRefused = AskRunner(
+        home: '/',
+        environment: const {},
+        localServers: [
+          (
+            idPrefix: 'llama',
+            label: 'llama.cpp',
+            port: raw.port,
+            listPath: '/v1/models',
+            chatPath: '/v1/chat/completions',
+            isOllama: false,
+          ),
+        ],
+        trustPort: (_) => true,
+        verifyPeer: (_, _) async => throw StateError('peer refused'),
+      );
+      await expectLater(
+        peerRefused.run('llama:qwen3', 'secret'),
+        throwsA(isA<AskError>().having((e) => e.message, 'message', contains('peer refused'))),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(received, isEmpty);
+    });
+
+    test('AskRunner kills leftover group children on exit and enforces deadline on detached stdout', () async {
+      final home = TempHome();
+      addTearDown(home.dispose);
+      final bin = Directory(p.join(home.path, 'bin'))..createSync(recursive: true);
+      final fake = File(p.join(bin.path, 'claude'))
+        ..writeAsStringSync('#!/bin/sh\ncat > /dev/null\nsleep 60 &\necho \$! > "\$HOME/child"\nprintf ok\n');
+      Process.runSync('chmod', ['+x', fake.path]);
+
+      final env = {'HOME': home.path, 'PATH': '${bin.path}:/usr/bin:/bin'};
+      final runner = AskRunner(home: home.path, environment: env);
+      expect(await runner.run('claude', 'q', timeout: const Duration(seconds: 5)), 'ok');
+      final childPid = int.parse(File(p.join(home.path, 'child')).readAsStringSync().trim());
+      addTearDown(() => Process.killPid(childPid, ProcessSignal.sigkill));
+      var alive = true;
+      for (var i = 0; i < 40; i++) {
+        final stat = File('/proc/$childPid/stat');
+        if (!stat.existsSync() || stat.readAsStringSync().contains(') Z ')) {
+          alive = false;
+          break;
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 25));
+      }
+      expect(alive, isFalse);
+
+      // Detached child holding stdout open must still time out at the deadline.
+      fake.writeAsStringSync('#!/bin/sh\ncat > /dev/null\nsetsid sleep 60 &\necho \$! > "\$HOME/detached"\nsleep 0.2\nprintf ok\n');
+      await expectLater(
+        runner.run('claude', 'q', timeout: const Duration(milliseconds: 800)),
+        throwsA(isA<AskError>().having((e) => e.message, 'message', contains('no answer in time'))),
+      );
+      final detachedPid = int.tryParse(File(p.join(home.path, 'detached')).readAsStringSync().trim());
+      if (detachedPid != null) Process.killPid(detachedPid, ProcessSignal.sigkill);
     });
 
     test('AskRunner runs a fake CLI helper on PATH and honors AskSession cancel', () async {
