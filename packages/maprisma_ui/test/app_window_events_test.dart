@@ -198,6 +198,27 @@ void main() {
   });
 
   group('AppWindowEvents dispose', () {
+    test('a focus or blur listener that disposes the events: no error to the runner', () async {
+      for (final method in ['focus', 'blur']) {
+        final window = FakeWindowChannel();
+        final events = AppWindowEvents(window);
+        var changes = 0;
+        events.focusChanges.listen((_) => changes++);
+        var done = false;
+        events.shown.listen((_) {}, onDone: () => done = true);
+        (method == 'focus' ? events.focus : events.blur).listen((_) => events.dispose());
+        final errors = <Object>[];
+        await runZonedGuarded(() async {
+          expect(await window.send(method), isNull);
+        }, (e, _) => errors.add(e));
+        await Future<void>.delayed(Duration.zero);
+        expect(errors, isEmpty);
+        expect(changes, 0, reason: 'disposed before focusChanges');
+        expect(window.hasHandler, isFalse);
+        expect(done, isTrue, reason: 'the streams are closed afterwards');
+      }
+    });
+
     test('removes the handler and closes the streams', () async {
       final window = FakeWindowChannel();
       final events = AppWindowEvents(window);

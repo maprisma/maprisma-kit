@@ -128,7 +128,7 @@ late final looks = LookRefresher(read: readLook, initial: look, every: const Dur
 late final updates = UpdaterStarter(given: widget.updater, create: makeUpdater, startUpdater: widget.startUpdater)..start();
 ```
 
-Each controller registers its own `WidgetsBindingObserver` in `start()` (metrics, lifecycle, platform brightness) and removes it in `dispose()`. `LookRefresher` reads on its timer, on a light/dark change and on `resumed` (not within 2 s of the last read); with `every` it also owns the `WindowStyleWatcher`. `UpdaterStarter` starts only an own updater, only with `startUpdater: true` and never under `FLUTTER_TEST`.
+`WindowSizeController` and `WindowPlaceController` take `environment:` / `processRunner:` / `processId:` for their default desktop checks, so tests use a private home (a `kwinrc` with Maprisma Tiling on or off) and a faked `hyprctl` instead of the real desktop. Each controller registers its own `WidgetsBindingObserver` in `start()` (metrics, lifecycle, platform brightness) and removes it in `dispose()`. `LookRefresher` reads on its timer, on a light/dark change and on `resumed` (not within 2 s of the last read); with `every` it also owns the `WindowStyleWatcher`. `UpdaterStarter` starts only an own updater, only with `startUpdater: true` and never under `FLUTTER_TEST`.
 
 ## Linux runner headers (0.5.1)
 

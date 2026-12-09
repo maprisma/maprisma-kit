@@ -4,12 +4,32 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:maprisma_core_kit/process.dart' show RunOutput;
-import 'package:maprisma_core_kit/testing.dart' show FakeProcessRunner;
+import 'package:maprisma_core_kit/testing.dart' show FakeProcessRunner, TempHome;
 import 'package:maprisma_ui/testing.dart';
 import 'package:maprisma_ui/window.dart';
 import 'package:maprisma_ui/window_style.dart';
 
 Future<bool> _notOnHyprland() async => false;
+
+/// A private home (never the real config) for [desktop], optionally with a kwinrc.
+TempHome _home(String desktop, {String? kwinrc, bool flutterTest = false}) {
+  final home = TempHome(extra: {'XDG_CURRENT_DESKTOP': desktop, if (flutterTest) 'FLUTTER_TEST': 'true'});
+  if (kwinrc != null) File('${home.config}/kwinrc').writeAsStringSync(kwinrc);
+  addTearDown(home.dispose);
+  return home;
+}
+
+const _tilingOn = '[Plugins]\nmaprisma-tilingEnabled=true\n';
+const _tilingOff = '[Plugins]\nmaprisma-tilingEnabled=false\n';
+
+/// `hyprctl -j clients` with process 42's window [floating] or tiled at (300, 200).
+FakeProcessRunner _hyprctl({bool floating = true}) {
+  final clients = '[{"pid": 42, "floating": $floating, "fullscreen": 0, "at": [300, 200], "size": [800, 600]}]';
+  const monitors = '[{"x": 0, "y": 0, "width": 1920, "height": 1080, "scale": 1.0}]';
+  return FakeProcessRunner(fallback: const RunOutput(exitCode: 0, stdout: '', stderr: ''))
+    ..on(['hyprctl', '-j', 'clients'], RunOutput(exitCode: 0, stdout: clients, stderr: ''))
+    ..on(['hyprctl', '-j', 'monitors'], const RunOutput(exitCode: 0, stdout: monitors, stderr: ''));
+}
 
 void main() {
   group('WindowSizeController', () {
@@ -114,70 +134,225 @@ void main() {
     });
   });
 
-  group('WindowPlaceController', () {
-    const clients = '[{"pid": 42, "floating": true, "fullscreen": 0, "at": [300, 200], "size": [800, 600]}]';
-    WindowPlaceKeeper hypr({required (int, int)? saved, required Future<void> Function(int x, int y) save}) {
-      final runner = FakeProcessRunner(fallback: const RunOutput(exitCode: 0, stdout: '[]', stderr: ''))
-        ..on(['hyprctl', '-j', 'clients'], const RunOutput(exitCode: 0, stdout: clients, stderr: ''));
-      return WindowPlaceKeeper(
-        saved: saved,
-        save: save,
-        environment: const {'XDG_CURRENT_DESKTOP': 'Hyprland'},
-        processRunner: runner,
-        processId: 42,
-        every: const Duration(seconds: 30),
-        restoreDelay: const Duration(milliseconds: 1),
-      );
+  group('WindowSizeController per desktop (private home, fake hyprctl)', () {
+    Future<List<Object?>> resizeAndWait(WidgetTester tester, WindowSizeController size) async {
+      size.resized();
+      await tester.pump(const Duration(milliseconds: 600));
+      return [];
     }
 
-    testWidgets('reads the saved place under the key and saves samples as [x, y]', (tester) async {
-      final store = <String, Object?>{'pos': [10, 20]};
-      final place = WindowPlaceController(read: (k) => store[k], write: (k, v) => store[k] = v, key: 'pos', keeper: hypr);
-      addTearDown(place.dispose);
-      expect(place.keeper.active, isTrue);
-      await tester.runAsync(() => place.flush());
-      expect(store, {
-        'pos': [300, 200],
+    for (final (name, desktop, kwinrc, appId, saves) in [
+      ('KDE, Maprisma Tiling off: saved', 'KDE', _tilingOff, 'com.maprisma.Test', true),
+      ('KDE, Maprisma Tiling on: not saved (the script sizes it)', 'KDE', _tilingOn, 'com.maprisma.Test', false),
+      ('KDE, Maprisma Tiling on, app floating: saved', 'KDE', '$_tilingOn[Script-maprisma-tiling]\nfloatingClasses=com.maprisma.Test\n', 'com.maprisma.Test', true),
+      ('KDE, Maprisma Tiling on, no tilingAppId: saved', 'KDE', _tilingOn, null, true),
+      ('COSMIC (a tiling kwinrc does not count): saved', 'COSMIC', _tilingOn, 'com.maprisma.Test', true),
+    ]) {
+      testWidgets(name, (tester) async {
+        final home = _home(desktop, kwinrc: kwinrc);
+        final runner = FakeProcessRunner();
+        final window = FakeWindowChannel(geometryAnswer: {'width': 1000, 'height': 720, 'free': true});
+        final store = <String, Object?>{};
+        final size = WindowSizeController(
+          window: window,
+          read: (k) => store[k],
+          write: (k, v) => store[k] = v,
+          tilingAppId: appId,
+          environment: home.environment,
+          processRunner: runner,
+          processId: 42,
+        );
+        addTearDown(size.dispose);
+        await resizeAndWait(tester, size);
+        expect(store['window_size'], saves ? [1000, 720] : isNull);
+        expect(runner.calls, isEmpty, reason: 'no hyprctl off Hyprland');
       });
+    }
+
+    for (final (floating, saves) in [(true, true), (false, false)]) {
+      testWidgets('Hyprland, ${floating ? 'floating: saved' : 'tiled: not saved'} (hyprctl faked)', (tester) async {
+        final home = _home('Hyprland');
+        final runner = _hyprctl(floating: floating);
+        final store = <String, Object?>{};
+        final size = WindowSizeController(
+          window: FakeWindowChannel(geometryAnswer: {'width': 1000, 'height': 720, 'free': true}),
+          read: (k) => store[k],
+          write: (k, v) => store[k] = v,
+          tilingAppId: 'com.maprisma.Test',
+          environment: home.environment,
+          processRunner: runner,
+          processId: 42,
+        );
+        addTearDown(size.dispose);
+        await resizeAndWait(tester, size);
+        expect(store['window_size'], saves ? [1000, 720] : isNull);
+        expect(runner.argvs, anyElement(equals(['hyprctl', '-j', 'clients'])));
+      });
+    }
+  });
+
+  group('WindowSizeController after dispose', () {
+    testWidgets('a pending resize (500 ms timer) is dropped by dispose', (tester) async {
+      final window = FakeWindowChannel(geometryAnswer: {'width': 1000, 'height': 720, 'free': true});
+      final saves = <Object?>[];
+      final size = WindowSizeController(window: window, read: (_) => null, write: (k, v) => saves.add(v), notUsers: _notOnHyprland);
+      size.resized();
+      await tester.pump(const Duration(milliseconds: 100));
+      size.dispose();
+      await tester.pump(const Duration(milliseconds: 600));
+      expect(saves, isEmpty);
+    });
+
+    testWidgets('start, resized and dispose again do nothing (no observer, no timer, no geometry)', (tester) async {
+      final window = FakeWindowChannel(geometryAnswer: {'width': 1000, 'height': 720, 'free': true});
+      final saves = <Object?>[];
+      final size = WindowSizeController(window: window, read: (_) => null, write: (k, v) => saves.add(v), notUsers: _notOnHyprland);
+      size.start();
+      expect(size.isObserving, isTrue);
+      size.dispose();
+      expect(size.isObserving, isFalse);
+      size.start();
+      expect(size.isObserving, isFalse);
+      size.resized();
+      tester.binding.handleMetricsChanged();
+      size.dispose();
+      await tester.pump(const Duration(milliseconds: 600));
+      expect(window.calls, isEmpty);
+      expect(saves, isEmpty);
+    });
+  });
+
+  group('WindowPlaceController', () {
+    testWidgets('Hyprland: start puts the window back at the saved place, then samples every 2 s', (tester) async {
+      final home = _home('Hyprland');
+      final runner = _hyprctl();
+      final store = <String, Object?>{
+        'pos': [10, 20],
+      };
+      final place = WindowPlaceController(
+        read: (k) => store[k],
+        write: (k, v) => store[k] = v,
+        key: 'pos',
+        environment: home.environment,
+        processRunner: runner,
+        processId: 42,
+      );
+      expect(place.keeper.active, isTrue);
+      place.start();
+      await tester.pump(const Duration(milliseconds: 60)); // restore's first try
+      await tester.pump();
+      final moves = [
+        for (final a in runner.argvs)
+          if (a.length == 3 && a[1] == 'eval') a[2],
+      ];
+      expect(moves, hasLength(1));
+      expect(moves.single, contains('x = 10, y = 20'));
+      expect(moves.single, contains("window = 'pid:42'"));
+      expect(store['pos'], [10, 20], reason: 'nothing sampled yet');
+      await tester.pump(const Duration(seconds: 2));
+      expect(store['pos'], [300, 200], reason: 'the periodic sample');
+      place.dispose();
     });
 
     testWidgets('the place saved under the key counts: the same place is not written again', (tester) async {
+      final home = _home('Hyprland');
       final writes = <Object?>[];
       final place = WindowPlaceController(
         read: (k) => k == 'pos' ? [300, 200] : null,
         write: (k, v) => writes.add(v),
         key: 'pos',
-        keeper: hypr,
+        environment: home.environment,
+        processRunner: _hyprctl(),
+        processId: 42,
       );
       addTearDown(place.dispose);
-      await tester.runAsync(() => place.flush());
+      await place.flush();
       expect(writes, isEmpty);
     });
 
-    testWidgets('hiding (lifecycle via the observer) samples the place', (tester) async {
+    testWidgets('hiding (lifecycle via the observer) samples the place into window_position', (tester) async {
+      final home = _home('Hyprland');
       final store = <String, Object?>{};
-      final place = WindowPlaceController(read: (k) => store[k], write: (k, v) => store[k] = v, keeper: hypr);
-      addTearDown(place.dispose);
-      place.start();
-      await tester.runAsync(() async {
-        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
-        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
-        for (var i = 0; i < 50 && store.isEmpty; i++) {
-          await Future<void>.delayed(const Duration(milliseconds: 5));
-        }
-      });
+      final place = WindowPlaceController(
+        read: (k) => store[k],
+        write: (k, v) => store[k] = v,
+        environment: home.environment,
+        processRunner: _hyprctl(),
+        processId: 42,
+      )..start();
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      await tester.pump();
       expect(store['window_position'], [300, 200]);
       place.dispose();
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     });
 
-    testWidgets('inactive off Hyprland: nothing read from a desktop, nothing saved', (tester) async {
-      final store = <String, Object?>{};
-      final place = WindowPlaceController(read: (k) => store[k], write: (k, v) => store[k] = v)..start();
+    testWidgets('an injected keeper factory gets the saved place and the save callback', (tester) async {
+      final store = <String, Object?>{
+        'pos': [5, 6],
+      };
+      (int, int)? seen;
+      final place = WindowPlaceController(
+        read: (k) => store[k],
+        write: (k, v) => store[k] = v,
+        key: 'pos',
+        keeper: ({required saved, required save}) {
+          seen = saved;
+          unawaited(save(7, 8));
+          return WindowPlaceKeeper(saved: saved, save: save, environment: const {});
+        },
+      );
       addTearDown(place.dispose);
-      expect(place.keeper.active, isFalse);
-      await place.flush();
-      expect(store, isEmpty);
+      expect(seen, (5, 6));
+      expect(store['pos'], [7, 8]);
+    });
+
+    for (final (name, desktop, flutterTest) in [('KDE', 'KDE', false), ('COSMIC', 'COSMIC', false), ('Hyprland under FLUTTER_TEST', 'Hyprland', true)]) {
+      testWidgets('inactive on $name: no hyprctl, nothing saved', (tester) async {
+        final home = _home(desktop, flutterTest: flutterTest);
+        final runner = _hyprctl();
+        final store = <String, Object?>{};
+        final place = WindowPlaceController(
+          read: (k) => store[k],
+          write: (k, v) => store[k] = v,
+          environment: home.environment,
+          processRunner: runner,
+        )..start();
+        expect(place.keeper.active, isFalse);
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+        await place.flush();
+        await tester.pump(const Duration(seconds: 3));
+        expect(store, isEmpty);
+        expect(runner.calls, isEmpty);
+        place.dispose();
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      });
+    }
+
+    testWidgets('start after dispose: no observer, no restore, no sampling', (tester) async {
+      final home = _home('Hyprland');
+      final runner = _hyprctl();
+      final store = <String, Object?>{
+        'window_position': [10, 20],
+      };
+      final place = WindowPlaceController(
+        read: (k) => store[k],
+        write: (k, v) => store[k] = v,
+        environment: home.environment,
+        processRunner: runner,
+        processId: 42,
+      );
+      place.dispose();
+      place.start();
+      expect(place.isObserving, isFalse);
+      place.lifecycle(AppLifecycleState.hidden);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      await tester.pump(const Duration(seconds: 3));
+      expect(runner.calls, isEmpty);
+      expect(store['window_position'], [10, 20]);
+      place.dispose();
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     });
   });
 

@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:maprisma_core_kit/process.dart' show ProcessRunner;
 
 import '../window_style/window_style.dart';
 import 'window_channel.dart';
@@ -35,6 +36,11 @@ class _Observer with WidgetsBindingObserver {
 ///
 /// Call [restore] before `runApp` (the runner keeps the size within the screen) and [flush]
 /// when the window closes (a resize right before closing is saved first).
+///
+/// [environment] (default: the process's) decides the desktop for the default checks: Maprisma
+/// Tiling on KDE ([tilingAppId], its `kwinrc` under the environment's `XDG_CONFIG_HOME`) and
+/// Hyprland's tiled/fullscreen windows (`hyprctl -j clients` through [processRunner], for this
+/// [processId]). [tiled] and [notUsers] replace those checks.
 final class WindowSizeController {
   WindowSizeController({
     required this.window,
@@ -44,14 +50,21 @@ final class WindowSizeController {
     String? tilingAppId,
     bool Function()? tiled,
     Future<bool> Function()? notUsers,
+    Map<String, String>? environment,
+    ProcessRunner? processRunner,
+    int? processId,
     Duration delay = const Duration(milliseconds: 500),
   }) : keeper = WindowSizeKeeper(
          saved: parseWindowSize(read(key)),
          geometry: window.geometry,
          save: (w, h) async => write(key, [w, h]),
          // Maprisma Tiling on KDE sizes the window without GTK knowing
-         tiled: tiled ?? (tilingAppId == null ? null : () => tiledByMaprismaTiling(tilingAppId)),
-         notUsers: notUsers ?? hyprlandSizeNotUsers,
+         tiled: tiled ?? (tilingAppId == null ? null : () => tiledByMaprismaTiling(tilingAppId, environment: environment)),
+         notUsers:
+             notUsers ??
+             (environment == null && processRunner == null && processId == null
+                 ? hyprlandSizeNotUsers
+                 : () => hyprlandSizeNotUsers(environment: environment, processRunner: processRunner, processId: processId)),
          delay: delay,
        );
 
@@ -61,6 +74,7 @@ final class WindowSizeController {
   final String key;
   final WindowSizeKeeper keeper;
   _Observer? _observer;
+  bool _disposed = false;
 
   /// Resizes [window] to the saved [value] (`[w, h]`) if it is a usable size.
   static Future<void> restore(WindowChannelApi window, Object? value) async {
@@ -68,19 +82,27 @@ final class WindowSizeController {
     if (size != null) await window.resize(size.$1, size.$2);
   }
 
-  /// Follows `didChangeMetrics` (idempotent).
+  /// Whether it follows `didChangeMetrics` (between [start] and [dispose]).
+  @visibleForTesting
+  bool get isObserving => _observer != null;
+
+  /// Follows `didChangeMetrics` (idempotent; nothing after [dispose]).
   void start() {
-    if (_observer != null) return;
+    if (_disposed || _observer != null) return;
     WidgetsBinding.instance.addObserver(_observer = _Observer(metrics: resized));
   }
 
   /// A resize happened (called by the observer; public for apps that forward metrics themselves).
-  void resized() => keeper.resized();
+  void resized() {
+    if (!_disposed) keeper.resized();
+  }
 
   /// Saves a pending resize now.
   Future<void> flush() => keeper.flush();
 
   void dispose() {
+    if (_disposed) return;
+    _disposed = true;
     final o = _observer;
     _observer = null;
     if (o != null) WidgetsBinding.instance.removeObserver(o);
@@ -94,42 +116,61 @@ typedef WindowPlaceKeeperFactory =
     WindowPlaceKeeper Function({required (int, int)? saved, required Future<void> Function(int x, int y) save});
 
 /// Hyprland: the window's place, kept under [key] (`[x, y]`) and put back each time it shows
-/// (a [WindowPlaceKeeper] fed by the app lifecycle once [start]ed). Inactive elsewhere.
+/// (a [WindowPlaceKeeper] fed by the app lifecycle once [start]ed). Inactive elsewhere and
+/// under `FLUTTER_TEST`. [environment], [processRunner] and [processId] go to the default
+/// keeper (a [processRunner] also means `hyprctl` instead of Hyprland's socket); [keeper]
+/// replaces it.
 final class WindowPlaceController {
   WindowPlaceController({
     required WindowSettingRead read,
     required WindowSettingWrite write,
     this.key = 'window_position',
+    Map<String, String>? environment,
+    ProcessRunner? processRunner,
+    int? processId,
     WindowPlaceKeeperFactory? keeper,
-  }) : keeper = (keeper ?? _defaultKeeper)(
-         saved: parseWindowPosition(read(key)),
-         save: (x, y) async => write(key, [x, y]),
-       );
-
-  static WindowPlaceKeeper _defaultKeeper({
-    required (int, int)? saved,
-    required Future<void> Function(int x, int y) save,
-  }) =>
-      WindowPlaceKeeper(saved: saved, save: save);
+  }) : keeper =
+           (keeper ??
+           ({required (int, int)? saved, required Future<void> Function(int x, int y) save}) => WindowPlaceKeeper(
+             saved: saved,
+             save: save,
+             environment: environment,
+             processRunner: processRunner,
+             processId: processId,
+           ))(
+             saved: parseWindowPosition(read(key)),
+             save: (x, y) async => write(key, [x, y]),
+           );
 
   final String key;
   final WindowPlaceKeeper keeper;
   _Observer? _observer;
+  bool _disposed = false;
 
-  /// Restores the saved place and starts sampling; follows the app lifecycle (idempotent).
+  /// Whether it follows the app lifecycle (between [start] and [dispose]).
+  @visibleForTesting
+  bool get isObserving => _observer != null;
+
+  /// Restores the saved place and starts sampling; follows the app lifecycle (idempotent;
+  /// nothing after [dispose]).
   void start() {
+    if (_disposed) return;
     keeper.start();
     if (_observer != null) return;
     WidgetsBinding.instance.addObserver(_observer = _Observer(lifecycle: lifecycle));
   }
 
   /// A lifecycle change (called by the observer).
-  void lifecycle(AppLifecycleState state) => keeper.lifecycle(state.toLifecycleStateName());
+  void lifecycle(AppLifecycleState state) {
+    if (!_disposed) keeper.lifecycle(state.toLifecycleStateName());
+  }
 
   /// Samples the place now (before hiding or closing).
   Future<void> flush() => keeper.flush();
 
   void dispose() {
+    if (_disposed) return;
+    _disposed = true;
     final o = _observer;
     _observer = null;
     if (o != null) WidgetsBinding.instance.removeObserver(o);

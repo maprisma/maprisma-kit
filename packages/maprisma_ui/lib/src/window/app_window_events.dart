@@ -107,10 +107,11 @@ final class AppWindowEvents {
         _hidden.add(null);
       case 'focus':
         _focus.add(null);
-        _focusChanges.add(true);
+        // a sync listener may have disposed this meanwhile
+        if (!_disposed) _focusChanges.add(true);
       case 'blur':
         _blur.add(null);
-        _focusChanges.add(false);
+        if (!_disposed) _focusChanges.add(false);
       case 'closing':
         _closing.add(null);
       case 'dragMotion':
@@ -146,7 +147,7 @@ final class AppWindowEvents {
     return null;
   }
 
-  /// Closes the streams and removes the channel handler, unless a newer [AppWindowEvents]
+  /// Closes the streams (in a microtask) and removes the channel handler, unless a newer [AppWindowEvents]
   /// on the same [window] has replaced it meanwhile.
   void dispose() {
     if (_disposed) return;
@@ -155,8 +156,12 @@ final class AppWindowEvents {
       _owner[window] = null;
       window.setHandler(null);
     }
-    for (final c in [_open, _shown, _hidden, _focus, _blur, _focusChanges, _closing, _dragMotion, _dragLeave, _drop]) {
-      unawaited(c.close());
-    }
+    // closed in a microtask: dispose() may run inside a listener of one of these (synchronous)
+    // streams, and a broadcast controller cannot close while it fires
+    scheduleMicrotask(() {
+      for (final c in [_open, _shown, _hidden, _focus, _blur, _focusChanges, _closing, _dragMotion, _dragLeave, _drop]) {
+        unawaited(c.close());
+      }
+    });
   }
 }
