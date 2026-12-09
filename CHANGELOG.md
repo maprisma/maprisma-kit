@@ -5,6 +5,17 @@ All notable changes to `maprisma-kit` (`maprisma_core_kit` and `maprisma_ui`) ar
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.8.0] - 2026-12-09
+
+### Added
+- **Shared Ask AI engine (`maprisma_core_kit/ai.dart`)** deduplicating the 8 per-app `ask_ai.dart` copies:
+  - `netlink_sock_diag.dart`: Linux `NETLINK_SOCK_DIAG` port ownership checks (`portIsTrusted`, `netlinkListeners`, `portOpen`, `killProcessGroup`), failing closed on non-Linux/non-glibc without requiring `package:ffi`.
+  - `local_servers.dart`: direct loopback model-server discovery (`discoverDirectLocalModels` for `llama-server`, LM Studio, Ollama), Ollama cloud-model filtering (`ollamaCloudName`, `ollamaRemoteEntry`, `ollamaShowIsLocal`, `ollamaHelperState`), `llamaServerHelpers`, `piModels` / `hermesModel`, overflow-safe `unchunk`, bounded `localJson`, and `localState`.
+  - `ask_helpers.dart`: canonical hardened `ownAskHelpers` / `askHelpersFrom` / `discoverAskHelpers`, `withWebTools` / `canSearchWeb`, `helperDestination` / `helperForwardingWarning`, typed `AskError` hierarchy (`HelperUnavailable`, `HelperNotLocal`, `HelperChanged`, implementing `MaprismaErrorLike`), `isAskHelperSealed`, and shared 3-state `AppAiSettings`.
+  - `ask_runner.dart`: single-flight `AskRunner` + `AskSession` cancellation + `AskRunnerApi`, hardened CLI execution (`setsid -w`, `prlimit --fsize`, bubblewrap jail with `--unshare-pid/ipc/uts/cgroup-try` and resolved `/etc/resolv.conf`, private `0700` work dir, strict non-zero exit & `{answer}`-only file check), direct loopback OpenAI/Ollama HTTP chat with post-connect port-trust re-check and optional Ollama cloud rejection, model unload (`release`), and `extractJsonObject`.
+  - `ask_strings.dart`: built-in 8-language catalog (`en`, `de`, `fr`, `es`, `it`, `pt`, `nl`, `pl`) with optional `AskMessageFormatter` override.
+- **`FakeAskRunner`** in `maprisma_core_kit/testing.dart` for pure-Dart consumer tests.
+
 ## [0.7.0] - 2026-12-09
 
 ### Added
