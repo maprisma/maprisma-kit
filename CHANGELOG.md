@@ -5,6 +5,11 @@ All notable changes to `maprisma-kit` (`maprisma_core_kit` and `maprisma_ui`) ar
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.8.1] - 2026-12-09
+
+### Fixed
+- `AskRunner._runHelper`: when a catalog helper exits non-zero after writing a structured error event (such as `agy` stream-json `ERROR`) on stdout, surface that structured error message before falling back to stderr (still always throwing `AskError`, never returning a non-zero exit as a valid answer).
+
 ## [0.8.0] - 2026-12-09
 
 ### Added

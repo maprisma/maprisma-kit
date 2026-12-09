@@ -805,6 +805,18 @@ class AskRunner implements AskRunnerApi {
         throw AskError(_format('the answer is too long', const []));
       }
       if (code != 0) {
+        if (catalog != null) {
+          final rawOut = utf8.decode(out.takeBytes(), allowMalformed: true);
+          if (rawOut.trim().isNotEmpty) {
+            try {
+              catalogAskAnswer(catalog, rawOut);
+            } on StateError catch (e) {
+              throw AskError(e.message);
+            } on FormatException {
+              // Fall through to stderr / exit code below.
+            }
+          }
+        }
         var tail = utf8.decode(errTail, allowMalformed: true).trim();
         if (tail.length > 400) tail = tail.substring(tail.length - 400);
         throw AskError(tail.isEmpty ? _format('exit {0}', [code]) : tail);
