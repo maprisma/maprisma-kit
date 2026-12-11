@@ -81,7 +81,7 @@ flowchart TD
 
 ## 3. Phased Rollout Plan
 
-Each phase follows the repo rules: scoped tests + mutation checks on new code, review with Claude/agy until **CLEAN**, zero visible behaviour regressions.
+Each phase follows the repo rules: scoped tests + mutation checks on new code, review with agy until **CLEAN**, zero visible behaviour regressions.
 
 | Phase | Target | Scope | Expected Line Delta |
 |---|---|---|---:|
