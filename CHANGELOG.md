@@ -5,6 +5,11 @@ All notable changes to `maprisma-kit` (`maprisma_core_kit` and `maprisma_ui`) ar
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.8.7] - 2026-12-11
+
+### Fixed
+- `SettingsChoice`: cap the dropdown button width, right-align the selected value, and ellipsize long choice labels on the closed button (keeping full labels in the popup menu) so long labels such as HDMI/DP audio devices never squeeze the row title into a narrow vertical column.
+
 ## [0.8.6] - 2026-12-09
 
 ### Changed

@@ -238,31 +238,61 @@ class SettingsChoice<T> extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final style = MaprismaStyleExtension.of(context);
-    return SettingsItem(
-      title: title,
-      description: description,
-      trailing: DropdownButtonHideUnderline(
-        child: DropdownButton<T>(
-          value: choices.any((c) => c.$1 == value) ? value : null,
-          isDense: true,
-          borderRadius: BorderRadius.circular(style.radius),
-          dropdownColor: Theme.of(context).colorScheme.surfaceContainerHigh,
-          items: [
-            for (final (v, label) in choices)
-              DropdownMenuItem<T>(
-                value: v,
-                enabled: !disabled.contains(v),
-                child: _choiceChild(context, v, label),
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final innerWidth = constraints.maxWidth.isFinite
+            ? (constraints.maxWidth - SettingsMetrics.rowPadding.horizontal).clamp(0.0, double.infinity)
+            : SettingsMetrics.maxWidth - SettingsMetrics.rowPadding.horizontal;
+        // Cap the dropdown width so long choice labels (e.g. HDMI/DP audio sinks) ellipsize
+        // instead of squeezing the title column on the left into a narrow vertical strip.
+        final maxControlWidth = (innerWidth * 0.6).clamp(0.0, 440.0);
+        // Leave room for the dropdown's trailing arrow icon (24 px) inside maxControlWidth.
+        final maxLabelWidth = (maxControlWidth - 28.0).clamp(0.0, 412.0);
+        return SettingsItem(
+          title: title,
+          description: description,
+          trailing: ConstrainedBox(
+            constraints: BoxConstraints(maxWidth: maxControlWidth),
+            child: DropdownButtonHideUnderline(
+              child: DropdownButton<T>(
+                value: choices.any((c) => c.$1 == value) ? value : null,
+                isDense: true,
+                alignment: AlignmentDirectional.centerEnd,
+                borderRadius: BorderRadius.circular(style.radius),
+                dropdownColor: Theme.of(context).colorScheme.surfaceContainerHigh,
+                selectedItemBuilder: (context) => [
+                  for (final (v, label) in choices)
+                    ConstrainedBox(
+                      constraints: BoxConstraints(maxWidth: maxLabelWidth),
+                      child: _choiceChild(context, v, label, ellipsize: true),
+                    ),
+                ],
+                items: [
+                  for (final (v, label) in choices)
+                    DropdownMenuItem<T>(
+                      value: v,
+                      enabled: !disabled.contains(v),
+                      child: _choiceChild(context, v, label),
+                    ),
+                ],
+                onChanged: onChanged == null ? null : (v) => v == null ? null : onChanged!(v),
               ),
-          ],
-          onChanged: onChanged == null ? null : (v) => v == null ? null : onChanged!(v),
-        ),
-      ),
+            ),
+          ),
+        );
+      },
     );
   }
 
-  Widget _choiceChild(BuildContext context, T v, String label) {
+  Widget _choiceChild(BuildContext context, T v, String label, {bool ellipsize = false}) {
     final textStyle = disabled.contains(v) ? TextStyle(color: Theme.of(context).disabledColor) : null;
+    final text = Text(
+      label,
+      style: textStyle,
+      maxLines: ellipsize ? 1 : null,
+      overflow: ellipsize ? TextOverflow.ellipsis : null,
+      softWrap: !ellipsize,
+    );
     final prefix = leading?.call(v) ??
         switch (swatch?.call(v)) {
           final color? => Container(
@@ -272,13 +302,13 @@ class SettingsChoice<T> extends StatelessWidget {
           ),
           null => null,
         };
-    if (prefix == null) return Text(label, style: textStyle);
+    if (prefix == null) return text;
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
         prefix,
         const SizedBox(width: 8),
-        Text(label, style: textStyle),
+        if (ellipsize) Flexible(child: text) else text,
       ],
     );
   }
