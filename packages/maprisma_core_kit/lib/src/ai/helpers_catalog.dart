@@ -7,6 +7,7 @@ import 'dart:io';
 
 import 'package:path/path.dart' as p;
 
+import '../files/paths.dart' show xdgConfigHome;
 import '../files/private_files.dart';
 import '../process/bounded.dart';
 import 'helpers_shipped.g.dart';
@@ -113,26 +114,104 @@ String miseShims(String home, Map<String, String> environment) {
   return p.join(xdg.startsWith('/') ? xdg : p.join(home, '.local/share'), 'mise', 'shims');
 }
 
-/// Locates [command] on `PATH`, in `~/.local/bin`, in `~/.npm-global/bin`, or via `mise which`
+/// Enriches [environment] with `PATH` directories declared in systemd's user
+/// `environment.d/*.conf` files (e.g. `~/.config/environment.d/90-shared-ai.conf`),
+/// so desktop and AppImage sessions still discover CLI helpers like `agy` and `pi`
+/// installed in custom bin directories.
+///
+/// Pure filesystem read (never runs a shell), bounded to 32 files × 64 KiB,
+/// accepting only absolute directory entries without control characters.
+Map<String, String> effectiveHelperEnvironment(
+  Map<String, String> environment, {
+  String? home,
+  String? configHome,
+}) {
+  final resolvedHome = (home != null && home.isNotEmpty) ? home : (environment['HOME'] ?? '');
+  final cfg = (configHome != null && configHome.isNotEmpty)
+      ? configHome
+      : (resolvedHome.isNotEmpty ? xdgConfigHome({...environment, 'HOME': resolvedHome}) : '');
+  if (cfg.isEmpty) return Map<String, String>.from(environment);
+
+  final envDir = Directory(p.join(cfg, 'environment.d'));
+  if (!envDir.existsSync()) return Map<String, String>.from(environment);
+
+  List<File> files;
+  try {
+    files = envDir
+        .listSync(followLinks: true)
+        .whereType<File>()
+        .where((f) => f.path.endsWith('.conf'))
+        .toList()
+      ..sort((a, b) => p.basename(a.path).compareTo(p.basename(b.path)));
+  } on FileSystemException {
+    return Map<String, String>.from(environment);
+  }
+
+  final inheritedPath = environment['PATH'] ?? '';
+  var currentPath = inheritedPath;
+  var changed = false;
+  for (final file in files.take(32)) {
+    final bytes = readRegularBytes(file.path, maxBytes: 64 * 1024, follow: true);
+    if (bytes == null) continue;
+    final text = utf8.decode(bytes, allowMalformed: true);
+    for (final rawLine in text.split('\n')) {
+      final line = rawLine.trim();
+      if (line.isEmpty || line.startsWith('#')) continue;
+      final eq = line.indexOf('=');
+      if (eq <= 0) continue;
+      final key = line.substring(0, eq).trim();
+      if (key != 'PATH') continue;
+      var val = line.substring(eq + 1).trim();
+      if (val.length >= 2 &&
+          ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'")))) {
+        val = val.substring(1, val.length - 1);
+      }
+      final expanded = val
+          .replaceAll(r'${PATH}', currentPath)
+          .replaceAll(r'$PATH', currentPath)
+          .replaceAll(r'${HOME}', resolvedHome)
+          .replaceAll(r'$HOME', resolvedHome);
+      final seen = <String>{};
+      final cleanDirs = <String>[];
+      for (final seg in [...expanded.split(':'), ...inheritedPath.split(':')]) {
+        final d = seg.trim();
+        if (d.isEmpty || !d.startsWith('/') || _controlChars.hasMatch(d)) continue;
+        if (seen.add(d)) cleanDirs.add(d);
+      }
+      if (cleanDirs.isNotEmpty) {
+        currentPath = cleanDirs.join(':');
+        changed = true;
+      }
+    }
+  }
+
+  final out = Map<String, String>.from(environment);
+  if (changed) out['PATH'] = currentPath;
+  return out;
+}
+
+/// Locates [command] on `PATH` (including `$XDG_CONFIG_HOME/environment.d/*.conf` `PATH`
+/// entries), in `~/.local/bin`, in `~/.npm-global/bin`, or via `mise which`
 /// (only if a shim for [command] already exists — never triggers installations).
 Future<String?> findHelperCommand(String command, String home, Map<String, String> environment) async {
   if (!plainHelperName(command)) return null;
-  final onPath = whichCommand(command, environment);
+  final env = effectiveHelperEnvironment(environment, home: home);
+  final onPath = whichCommand(command, env);
   if (onPath != null) return onPath;
   for (final dir in const ['.local/bin', '.npm-global/bin']) {
     final candidate = p.join(home, dir, command);
     if (_isProgram(candidate)) return candidate;
   }
   if (command == 'mise') return null;
-  final shim = p.join(miseShims(home, environment), command);
+  final shim = p.join(miseShims(home, env), command);
   if (FileSystemEntity.typeSync(shim, followLinks: false) == FileSystemEntityType.notFound) return null;
-  final mise = await findHelperCommand('mise', home, environment);
+  final mise = await findHelperCommand('mise', home, env);
   if (mise == null) return null;
   final out = (await readBoundedText(
     [mise, 'which', command],
     maxBytes: 4096,
     timeout: const Duration(seconds: 5),
-    environment: environment,
+    environment: env,
   ))?.split('\n').first.trim();
   return out != null && out.isNotEmpty && p.isAbsolute(out) && _isProgram(out) ? out : null;
 }

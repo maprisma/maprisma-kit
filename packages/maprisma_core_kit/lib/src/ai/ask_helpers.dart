@@ -349,6 +349,7 @@ Future<List<Map<String, dynamic>>> discoverAskHelpers({
   List<Map<String, dynamic>>? notReadyServers,
 }) async {
   final format = fmt ?? askFormatterFor(language);
+  final env = effectiveHelperEnvironment(environment, home: home);
   final all = helpers ?? askHelpers(appName: appName, language: language, fmt: format);
   final commands = {for (final h in all) h.argv.first}.toList();
 
@@ -364,19 +365,19 @@ Future<List<Map<String, dynamic>>> discoverAskHelpers({
           fmt: format,
           onNoLoadableModels: notReadyServers == null
               ? null
-              : (s) => notReadyServers.add(noModelsServer(s, home, environment, language: language, fmt: format)),
+              : (s) => notReadyServers.add(noModelsServer(s, home, env, language: language, fmt: format)),
         )
       : Future.value(const <Map<String, dynamic>>[]);
 
-  final paths = await Future.wait([for (final c in commands) findHelperCommand(c, home, environment)]);
+  final paths = await Future.wait([for (final c in commands) findHelperCommand(c, home, env)]);
   final directLocal = await directFuture;
 
   final found = <String, String?>{for (var i = 0; i < commands.length; i++) commands[i]: paths[i]};
   Future<bool> has(String program) async =>
-      (found.containsKey(program) ? found[program] : found[program] = await findHelperCommand(program, home, environment)) !=
+      (found.containsKey(program) ? found[program] : found[program] = await findHelperCommand(program, home, env)) !=
       null;
 
-  final jail = whichCommand('bwrap', environment) != null;
+  final jail = whichCommand('bwrap', env) != null;
   final pi = await has('pi') ? piModels(home) : null;
   final hermes = await has('hermes') ? hermesModel(home) : null;
   final piLocalDefault = pi != null && pi.local.any((m) => m.provider == pi.provider && m.model == pi.model);

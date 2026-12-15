@@ -182,4 +182,26 @@ void main() {
     expect(await findHelperCommand('../bad', home, env), isNull);
     expect(miseShims(home, {'MISE_DATA_DIR': '/m'}), '/m/shims');
   });
+
+  test('effectiveHelperEnvironment and findHelperCommand load PATH from environment.d/*.conf', () async {
+    final home = p.join(tmp.path, 'home');
+    final customBin = p.join(tmp.path, 'shared-ai-bin');
+    Directory(home).createSync();
+    Directory(customBin).createSync();
+    for (final name in ['agy', 'pi']) {
+      final f = File(p.join(customBin, name))..writeAsStringSync('#!/bin/sh\n');
+      chmodPath(f.path, 0x1ed);
+    }
+    File(p.join(home, '.config', 'environment.d', '90-shared-ai.conf'))
+      ..parent.createSync(recursive: true)
+      ..writeAsStringSync('# Shared AI tools\nPATH=$customBin:\$PATH\n');
+
+    final baseEnv = {'HOME': home, 'PATH': '/usr/bin:/bin'};
+    final enriched = effectiveHelperEnvironment(baseEnv, home: home);
+    expect(enriched['PATH'], '$customBin:/usr/bin:/bin');
+    expect(baseEnv['PATH'], '/usr/bin:/bin', reason: 'caller map is not mutated');
+
+    expect(await findHelperCommand('agy', home, baseEnv), p.join(customBin, 'agy'));
+    expect(await findHelperCommand('pi', home, baseEnv), p.join(customBin, 'pi'));
+  });
 }

@@ -723,12 +723,13 @@ class AskRunner implements AskRunnerApi {
     Duration timeout, {
     bool web = false,
   }) async {
-    final setsid = whichCommand('setsid', environment);
-    final prlimit = whichCommand('prlimit', environment);
+    final env = effectiveHelperEnvironment(environment, home: home);
+    final setsid = whichCommand('setsid', env);
+    final prlimit = whichCommand('prlimit', env);
     if (setsid == null || prlimit == null) {
       throw AskError(_format('setsid and prlimit (util-linux) are needed', const []));
     }
-    final binary = await findHelperCommand(helper.argv.first, home, environment);
+    final binary = await findHelperCommand(helper.argv.first, home, env);
     if (binary == null) {
       throw HelperUnavailable(helper.name, message: _format('not installed', const []), helperId: helper.id);
     }
@@ -754,7 +755,7 @@ class AskRunner implements AskRunnerApi {
         ];
         if (web) argv = withWebTools(helper, argv);
         if (helper.jail != null) {
-          argv = await jailArgv(helper, argv, work, home, environment, language: language, fmt: _format);
+          argv = await jailArgv(helper, argv, work, home, env, language: language, fmt: _format);
         }
       }
       final full = [setsid, '-w', prlimit, '--fsize=$agentFileMax:$agentFileMax', '--', ...argv];
@@ -763,7 +764,7 @@ class AskRunner implements AskRunnerApi {
         full.first,
         full.sublist(1),
         workingDirectory: work,
-        environment: helperEnv(helper, environment, home),
+        environment: helperEnv(helper, env, home),
         includeParentEnvironment: false,
       );
       final proc = process;
