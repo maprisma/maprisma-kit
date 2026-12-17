@@ -9,27 +9,75 @@ enum DesktopId { cosmic, kde, hyprland, other }
 String userHome([Map<String, String>? env]) {
   final e = env ?? Platform.environment;
   final home = e['HOME'] ?? '';
-  return home.isNotEmpty ? home : '/';
+  if (home.isNotEmpty) return home;
+  final profile = e['USERPROFILE'] ?? '';
+  if (profile.isNotEmpty) return profile;
+  final drive = e['HOMEDRIVE'] ?? '';
+  final path = e['HOMEPATH'] ?? '';
+  if (drive.isNotEmpty || path.isNotEmpty) return '$drive$path';
+  return Platform.isWindows ? r'C:\' : '/';
 }
 
-String _xdgDir(String key, String fallbackRelative, [Map<String, String>? env]) {
+bool _isWindowsEnv(Map<String, String>? env, Map<String, String> e) {
+  if (env == null) return Platform.isWindows;
+  return !e.containsKey('HOME') &&
+      (e.containsKey('USERPROFILE') || e.containsKey('APPDATA') || e.containsKey('LOCALAPPDATA'));
+}
+
+String _xdgDir(
+  String key,
+  String fallbackRelative, {
+  required String windowsEnvKey,
+  required List<String> windowsFallback,
+  Map<String, String>? env,
+}) {
   final e = env ?? Platform.environment;
+  final windows = _isWindowsEnv(env, e);
   final value = e[key] ?? '';
-  if (value.startsWith('/')) return value;
+  if (windows ? p.windows.isAbsolute(value) : value.startsWith('/')) return value;
+  if (windows) {
+    final winValue = e[windowsEnvKey] ?? '';
+    if (p.windows.isAbsolute(winValue)) return winValue;
+    return p.windows.joinAll([userHome(e), ...windowsFallback]);
+  }
   return p.join(userHome(e), fallbackRelative);
 }
 
-/// `$XDG_CONFIG_HOME` if it is an absolute path, else `$HOME/.config`.
-String xdgConfigHome([Map<String, String>? env]) => _xdgDir('XDG_CONFIG_HOME', '.config', env);
+/// `$XDG_CONFIG_HOME` if it is an absolute path, else `$HOME/.config` (or `%APPDATA%` on Windows).
+String xdgConfigHome([Map<String, String>? env]) => _xdgDir(
+      'XDG_CONFIG_HOME',
+      '.config',
+      windowsEnvKey: 'APPDATA',
+      windowsFallback: const ['AppData', 'Roaming'],
+      env: env,
+    );
 
-/// `$XDG_STATE_HOME` if it is an absolute path, else `$HOME/.local/state`.
-String xdgStateHome([Map<String, String>? env]) => _xdgDir('XDG_STATE_HOME', p.join('.local', 'state'), env);
+/// `$XDG_STATE_HOME` if it is an absolute path, else `$HOME/.local/state` (or `%LOCALAPPDATA%` on Windows).
+String xdgStateHome([Map<String, String>? env]) => _xdgDir(
+      'XDG_STATE_HOME',
+      p.join('.local', 'state'),
+      windowsEnvKey: 'LOCALAPPDATA',
+      windowsFallback: const ['AppData', 'Local'],
+      env: env,
+    );
 
-/// `$XDG_DATA_HOME` if it is an absolute path, else `$HOME/.local/share`.
-String xdgDataHome([Map<String, String>? env]) => _xdgDir('XDG_DATA_HOME', p.join('.local', 'share'), env);
+/// `$XDG_DATA_HOME` if it is an absolute path, else `$HOME/.local/share` (or `%LOCALAPPDATA%` on Windows).
+String xdgDataHome([Map<String, String>? env]) => _xdgDir(
+      'XDG_DATA_HOME',
+      p.join('.local', 'share'),
+      windowsEnvKey: 'LOCALAPPDATA',
+      windowsFallback: const ['AppData', 'Local'],
+      env: env,
+    );
 
-/// `$XDG_CACHE_HOME` if it is an absolute path, else `$HOME/.cache`.
-String xdgCacheHome([Map<String, String>? env]) => _xdgDir('XDG_CACHE_HOME', '.cache', env);
+/// `$XDG_CACHE_HOME` if it is an absolute path, else `$HOME/.cache` (or `%LOCALAPPDATA%` on Windows).
+String xdgCacheHome([Map<String, String>? env]) => _xdgDir(
+      'XDG_CACHE_HOME',
+      '.cache',
+      windowsEnvKey: 'LOCALAPPDATA',
+      windowsFallback: const ['AppData', 'Local'],
+      env: env,
+    );
 
 /// Whether `HYPRLAND_INSTANCE_SIGNATURE` names a live Hyprland socket at
 /// `$XDG_RUNTIME_DIR/hypr/<signature>/.socket.sock`.

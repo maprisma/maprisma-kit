@@ -4,6 +4,8 @@ library;
 import 'dart:async';
 import 'dart:io';
 
+import '../files/paths.dart' show userHome;
+
 import '../net/http.dart' show FetchError;
 import 'error_strings.dart';
 
@@ -101,10 +103,12 @@ String describeError(Object error, {String language = 'en', MessageFormatter? fm
   return text.startsWith('Exception: ') ? text.substring('Exception: '.length) : text;
 }
 
-/// [path] with `$HOME` shortened to `~` (null when empty).
+/// [path] with `$HOME` / `%USERPROFILE%` shortened to `~` (null when empty).
 String? _shortPath(String? path) {
   if (path == null || path.isEmpty) return null;
-  final home = Platform.environment['HOME'] ?? '';
-  if (home.length > 1 && (path == home || path.startsWith('$home/'))) return '~${path.substring(home.length)}';
+  final home = userHome();
+  if (home.length > 1 && (path == home || path.startsWith('$home/') || path.startsWith('$home\\'))) {
+    return '~${path.substring(home.length)}';
+  }
   return path;
 }

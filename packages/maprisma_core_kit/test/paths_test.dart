@@ -27,6 +27,26 @@ void main() {
     expect(xdgCacheHome(rel), '/custom/cache');
   });
 
+  test('Windows environment falls back to USERPROFILE / APPDATA / LOCALAPPDATA', () {
+    final win = {
+      'USERPROFILE': r'C:\Users\Alice',
+      'APPDATA': r'C:\Users\Alice\AppData\Roaming',
+      'LOCALAPPDATA': r'C:\Users\Alice\AppData\Local',
+    };
+    expect(userHome(win), r'C:\Users\Alice');
+    expect(xdgConfigHome(win), r'C:\Users\Alice\AppData\Roaming');
+    expect(xdgDataHome(win), r'C:\Users\Alice\AppData\Local');
+    expect(xdgStateHome(win), r'C:\Users\Alice\AppData\Local');
+    expect(xdgCacheHome(win), r'C:\Users\Alice\AppData\Local');
+
+    final minimal = {'USERPROFILE': r'C:\Users\Bob'};
+    expect(xdgConfigHome(minimal), r'C:\Users\Bob\AppData\Roaming');
+    expect(xdgDataHome(minimal), r'C:\Users\Bob\AppData\Local');
+
+    final override = {...win, 'XDG_CONFIG_HOME': r'D:\CustomConfig'};
+    expect(xdgConfigHome(override), r'D:\CustomConfig');
+  });
+
   test('desktopKind / detectDesktop follows precedence rules', () {
     expect(desktopKind({'XDG_CURRENT_DESKTOP': 'COSMIC'}), DesktopId.cosmic);
     expect(desktopKind({'XDG_CURRENT_DESKTOP': 'KDE'}), DesktopId.kde);

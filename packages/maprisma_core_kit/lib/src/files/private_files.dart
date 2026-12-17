@@ -235,6 +235,9 @@ FileStatStamp? fileStatStamp(String path, {bool noFollow = true}) {
 /// Whether [path] is executable by the current user (`access(path, X_OK) == 0`).
 bool executableByUser(String path) {
   if (path.isEmpty || path.contains('\x00')) return false;
+  if (!Platform.isLinux) {
+    return FileSystemEntity.typeSync(path) != FileSystemEntityType.notFound && !FileSystemEntity.isDirectorySync(path);
+  }
   final libc = _Libc.instance;
   final name = _text(path);
   try {
@@ -247,6 +250,7 @@ bool executableByUser(String path) {
 /// `chmod(2)` on [path] with permission bits [mode] (e.g. `0x1c0` for `0700`).
 bool chmodPath(String path, int mode) {
   if (path.isEmpty || path.contains('\x00')) return false;
+  if (!Platform.isLinux) return true;
   final libc = _Libc.instance;
   final name = _text(path);
   try {
@@ -261,18 +265,27 @@ bool chmodPath(String path, int mode) {
 /// Empty `PATH` segments are skipped and never treated as the current working directory.
 String? whichCommand(String program, [Map<String, String>? environment]) {
   if (program.isEmpty || program.contains('\x00')) return null;
-  if (program.contains('/')) {
+  if (program.contains('/') || (Platform.isWindows && program.contains(r'\'))) {
     return executableByUser(program) && !FileSystemEntity.isDirectorySync(program) ? program : null;
   }
   final env = environment ?? Platform.environment;
-  final path = env['PATH'] ?? '/bin:/usr/bin';
-  for (final dir in path.split(':')) {
+  final sep = Platform.isWindows ? ';' : ':';
+  final path = env['PATH'] ?? (Platform.isWindows ? '' : '/bin:/usr/bin');
+  final exts = Platform.isWindows && !program.contains('.')
+      ? (env['PATHEXT'] ?? '.COM;.EXE;.BAT;.CMD')
+          .split(';')
+          .where((e) => e.isNotEmpty)
+          .toList()
+      : const [''];
+  for (final dir in path.split(sep)) {
     if (dir.isEmpty) continue;
-    final candidate = '$dir/$program';
-    if (FileSystemEntity.typeSync(candidate) != FileSystemEntityType.notFound &&
-        !FileSystemEntity.isDirectorySync(candidate) &&
-        executableByUser(candidate)) {
-      return candidate;
+    for (final ext in exts) {
+      final candidate = Platform.isWindows ? '$dir\\$program$ext' : '$dir/$program$ext';
+      if (FileSystemEntity.typeSync(candidate) != FileSystemEntityType.notFound &&
+          !FileSystemEntity.isDirectorySync(candidate) &&
+          executableByUser(candidate)) {
+        return candidate;
+      }
     }
   }
   return null;
@@ -312,6 +325,24 @@ int _openLockFd(String lockPath, {FileMessageFormatter? formatMessage}) =>
 /// Throws [ArgumentError] if [body] returns a [Future] (use [withFileLockAsync] or
 /// [tryWithFileLock] for async critical sections so the lock is not released early).
 T withFileLock<T>(String lockPath, T Function() body, {FileMessageFormatter? formatMessage}) {
+  if (!Platform.isLinux) {
+    final raf = File(lockPath).openSync(mode: FileMode.write);
+    try {
+      raf.lockSync(FileLock.exclusive);
+      final result = body();
+      if (result is Future) {
+        throw ArgumentError('withFileLock requires a synchronous callback; use withFileLockAsync or tryWithFileLock.');
+      }
+      return result;
+    } finally {
+      try {
+        raf.unlockSync();
+      } on FileSystemException {
+        // already unlocked or closed
+      }
+      raf.closeSync();
+    }
+  }
   final libc = _Libc.instance;
   final fd = _openLockFd(lockPath, formatMessage: formatMessage);
   try {
@@ -335,6 +366,20 @@ Future<T> withFileLockAsync<T>(
   Future<T> Function() action, {
   FileMessageFormatter? formatMessage,
 }) async {
+  if (!Platform.isLinux) {
+    final raf = File(lockPath).openSync(mode: FileMode.write);
+    try {
+      await raf.lock(FileLock.exclusive);
+      return await action();
+    } finally {
+      try {
+        await raf.unlock();
+      } on FileSystemException {
+        // already unlocked or closed
+      }
+      await raf.close();
+    }
+  }
   final libc = _Libc.instance;
   final fd = _openLockFd(lockPath, formatMessage: formatMessage);
   try {
@@ -355,6 +400,20 @@ Future<T?> tryWithFileLock<T>(
   Future<T> Function() action, {
   FileMessageFormatter? formatMessage,
 }) async {
+  if (!Platform.isLinux) {
+    final raf = File(lockPath).openSync(mode: FileMode.write);
+    try {
+      await raf.lock(FileLock.exclusive);
+      return await action();
+    } finally {
+      try {
+        await raf.unlock();
+      } on FileSystemException {
+        // already unlocked or closed
+      }
+      await raf.close();
+    }
+  }
   final libc = _Libc.instance;
   final fd = _openLockFd(lockPath, formatMessage: formatMessage);
   try {
@@ -518,7 +577,23 @@ OwnFileRead _readOwnAt(int dirFd, String name, int maxBytes) {
 /// waited on), then on the descriptor: a regular file owned by this account, one hard link, not
 /// writable by group or others, at most [maxBytes]. `missing` is `true` only when `open` fails
 /// with `ENOENT`; an unsearchable folder, a NUL in [path] or any refused file give `bytes: null`.
-OwnFileRead readOwnFile(String path, {int maxBytes = 512 * 1024}) => _readOwnAt(-100, path, maxBytes);
+OwnFileRead readOwnFile(String path, {int maxBytes = 512 * 1024}) {
+  if (!Platform.isLinux) {
+    if (maxBytes < 0) throw ArgumentError(_msg('Invalid file size limit.'));
+    if (path.isEmpty || path.contains('\x00')) return (missing: false, bytes: null);
+    final type = FileSystemEntity.typeSync(path, followLinks: false);
+    if (type == FileSystemEntityType.notFound) return (missing: true, bytes: null);
+    if (type != FileSystemEntityType.file) return (missing: false, bytes: null);
+    try {
+      final f = File(path);
+      if (f.lengthSync() > maxBytes) return (missing: false, bytes: null);
+      return (missing: false, bytes: f.readAsBytesSync());
+    } on FileSystemException {
+      return (missing: false, bytes: null);
+    }
+  }
+  return _readOwnAt(-100, path, maxBytes);
+}
 
 /// Bounded configuration read without following a final symlink. `O_NONBLOCK`
 /// also prevents a replaced FIFO from blocking the isolate. Returns `''` when
@@ -665,6 +740,25 @@ void atomicPrivateWriteBytes(
   if (!dir.existsSync()) {
     makePrivateFolder(dir.path);
   }
+  if (!Platform.isLinux) {
+    final sep = Platform.pathSeparator;
+    final name = File(path).uri.pathSegments.last;
+    final temp = '${dir.path}$sep.$name.${_tempSuffix()}';
+    final tmpFile = File(temp);
+    try {
+      tmpFile.writeAsBytesSync(bytes, flush: true);
+      tmpFile.renameSync(path);
+    } finally {
+      if (tmpFile.existsSync()) {
+        try {
+          tmpFile.deleteSync();
+        } on FileSystemException {
+          // already renamed
+        }
+      }
+    }
+    return;
+  }
   if (privateFolder) requirePrivateFolder(dir.path, formatMessage: formatMessage);
   final temp = '${dir.path}/.${File(path).uri.pathSegments.last}.${_tempSuffix()}';
   final output = StagingFile(temp, exclusive: true, formatMessage: formatMessage);
@@ -745,6 +839,10 @@ String _trimTrailingSlashes(String path) {
 /// directories are created as usual. An existing directory is left untouched; a
 /// symlink or regular file at [path] is refused.
 void makePrivateFolder(String path) {
+  if (!Platform.isLinux) {
+    Directory(path).createSync(recursive: true);
+    return;
+  }
   path = _trimTrailingSlashes(path);
   final there = FileSystemEntity.typeSync(path, followLinks: false);
   if (there == FileSystemEntityType.directory) return;

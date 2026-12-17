@@ -599,6 +599,11 @@ final class Updater {
       await _urlOpener(uri);
       return;
     }
+    if (Platform.isWindows) {
+      final rundll = _which('rundll32') ?? 'rundll32.exe';
+      await _spawnDetached(rundll, ['url.dll,FileProtocolHandler', uri.toString()], _sanitizedChildEnv());
+      return;
+    }
     final xdgOpen = _which('xdg-open');
     if (xdgOpen == null) return;
     await _spawnDetached(xdgOpen, [uri.toString()], _sanitizedChildEnv());
