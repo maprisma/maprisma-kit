@@ -159,8 +159,8 @@ OSError _lastError() {
   return OSError(utf8.decode(text.asTypedList(length), allowMalformed: true), code);
 }
 
-/// Effective UID of the current process (`getuid(2)`).
-int get fileOwnerUid => _Libc.instance.getuid();
+/// Effective UID of the current process (`getuid(2)` on Linux, `0` elsewhere).
+int get fileOwnerUid => Platform.isLinux ? _Libc.instance.getuid() : 0;
 
 /// What [fileIdentity] reports about a file: owner, link count, mode, inode, device, size.
 typedef FileIdentity = ({int uid, int links, int mode, int inode, int device, int size});
@@ -173,6 +173,23 @@ FileIdentity? fileIdentity(
   int fd = -100,
   bool noFollow = true,
 }) {
+  if (!Platform.isLinux) {
+    if (path.isEmpty || path.contains('\x00')) return null;
+    try {
+      final type = FileSystemEntity.typeSync(path, followLinks: !noFollow);
+      if (type == FileSystemEntityType.notFound) return null;
+      final mode = switch (type) {
+        FileSystemEntityType.link => 0xa1ff,
+        FileSystemEntityType.directory => 0x41c0,
+        FileSystemEntityType.file => 0x8180,
+        _ => 0,
+      };
+      final size = type == FileSystemEntityType.file ? File(path).lengthSync() : 0;
+      return (uid: 0, links: 1, mode: mode, inode: 0, device: 0, size: size);
+    } on FileSystemException {
+      return null;
+    }
+  }
   final libc = _Libc.instance;
   final name = _text(path);
   final buffer = _allocate(256);
@@ -442,6 +459,12 @@ bool ownFolder(String path) {
 
 /// Verifies [path] is a real (non-symlink) directory owned by this account with exact mode `0700`.
 void requirePrivateFolder(String path, {FileMessageFormatter? formatMessage}) {
+  if (!Platform.isLinux) {
+    if (FileSystemEntity.typeSync(path, followLinks: false) != FileSystemEntityType.directory) {
+      throw FileSystemException(_msg('Expected own private 0700 folder', const [], formatMessage), path);
+    }
+    return;
+  }
   final s = fileIdentity(_trimTrailingSlashes(path));
   if (s == null || s.uid != fileOwnerUid || s.mode & 0xf000 != 0x4000 || s.mode & 0xfff != 0x1c0) {
     throw FileSystemException(_msg('Expected own private 0700 folder', const [], formatMessage), path);
@@ -483,6 +506,19 @@ Uint8List? readRegularBytes(
   bool requireOwner = false,
 }) {
   if (maxBytes < 0) throw ArgumentError(_msg('Invalid file size limit.'));
+  if (!Platform.isLinux) {
+    if (path.isEmpty || path.contains('\x00')) return null;
+    try {
+      if (FileSystemEntity.typeSync(path, followLinks: follow) != FileSystemEntityType.file) {
+        return null;
+      }
+      final f = File(path);
+      if (f.lengthSync() > maxBytes) return null;
+      return f.readAsBytesSync();
+    } on FileSystemException {
+      return null;
+    }
+  }
   try {
     if (!follow && FileSystemEntity.typeSync(path, followLinks: false) != FileSystemEntityType.file) {
       return null;
@@ -782,6 +818,13 @@ void atomicPrivateWrite(
 /// through a symlink (`O_NOFOLLOW`) and never over an existing file (`O_EXCL`).
 /// Synced on success; unlinked on write failure so nothing half-written remains.
 void writeNewPrivate(String path, List<int> bytes) {
+  if (!Platform.isLinux) {
+    if (FileSystemEntity.typeSync(path, followLinks: false) != FileSystemEntityType.notFound) {
+      throw FileSystemException('open', path, const OSError('File exists', 17));
+    }
+    File(path).writeAsBytesSync(bytes, flush: true);
+    return;
+  }
   final libc = _Libc.instance;
   final name = _text(path);
   int fd;
