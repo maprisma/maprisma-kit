@@ -20,8 +20,10 @@ String userHome([Map<String, String>? env]) {
 
 bool _isWindowsEnv(Map<String, String>? env, Map<String, String> e) {
   if (env == null) return Platform.isWindows;
-  return !e.containsKey('HOME') &&
-      (e.containsKey('USERPROFILE') || e.containsKey('APPDATA') || e.containsKey('LOCALAPPDATA'));
+  if (e.containsKey('USERPROFILE') || e.containsKey('APPDATA') || e.containsKey('LOCALAPPDATA')) {
+    return Platform.isWindows || !e.containsKey('HOME');
+  }
+  return false;
 }
 
 String _xdgDir(

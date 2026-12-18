@@ -600,7 +600,8 @@ final class Updater {
       return;
     }
     if (Platform.isWindows) {
-      final rundll = _which('rundll32') ?? 'rundll32.exe';
+      final sysRoot = Platform.environment['SystemRoot'] ?? r'C:\Windows';
+      final rundll = '$sysRoot\\System32\\rundll32.exe';
       await _spawnDetached(rundll, ['url.dll,FileProtocolHandler', uri.toString()], _sanitizedChildEnv());
       return;
     }

@@ -288,13 +288,22 @@ String? whichCommand(String program, [Map<String, String>? environment]) {
   final env = environment ?? Platform.environment;
   final sep = Platform.isWindows ? ';' : ':';
   final path = env['PATH'] ?? (Platform.isWindows ? '' : '/bin:/usr/bin');
-  final exts = Platform.isWindows && !program.contains('.')
-      ? (env['PATHEXT'] ?? '.COM;.EXE;.BAT;.CMD')
-          .split(';')
-          .where((e) => e.isNotEmpty)
-          .toList()
-      : const [''];
-  for (final dir in path.split(sep)) {
+  final List<String> exts;
+  if (Platform.isWindows) {
+    final pathext = (env['PATHEXT'] ?? '.COM;.EXE;.BAT;.CMD')
+        .split(';')
+        .map((e) => e.trim())
+        .where((e) => e.isNotEmpty)
+        .map((e) => e.startsWith('.') ? e : '.$e')
+        .toList();
+    final lower = program.toLowerCase();
+    final hasKnownExt = pathext.any((e) => lower.endsWith(e.toLowerCase()));
+    exts = hasKnownExt ? ['', ...pathext] : [...pathext, ''];
+  } else {
+    exts = const [''];
+  }
+  for (final rawDir in path.split(sep)) {
+    final dir = Platform.isWindows ? rawDir.trim().replaceAll('"', '') : rawDir;
     if (dir.isEmpty) continue;
     for (final ext in exts) {
       final candidate = Platform.isWindows ? '$dir\\$program$ext' : '$dir/$program$ext';
@@ -345,7 +354,7 @@ T withFileLock<T>(String lockPath, T Function() body, {FileMessageFormatter? for
   if (!Platform.isLinux) {
     final raf = File(lockPath).openSync(mode: FileMode.write);
     try {
-      raf.lockSync(FileLock.exclusive);
+      raf.lockSync(FileLock.blockingExclusive);
       final result = body();
       if (result is Future) {
         throw ArgumentError('withFileLock requires a synchronous callback; use withFileLockAsync or tryWithFileLock.');
@@ -386,7 +395,7 @@ Future<T> withFileLockAsync<T>(
   if (!Platform.isLinux) {
     final raf = File(lockPath).openSync(mode: FileMode.write);
     try {
-      await raf.lock(FileLock.exclusive);
+      await raf.lock(FileLock.blockingExclusive);
       return await action();
     } finally {
       try {
@@ -419,14 +428,22 @@ Future<T?> tryWithFileLock<T>(
 }) async {
   if (!Platform.isLinux) {
     final raf = File(lockPath).openSync(mode: FileMode.write);
+    var locked = false;
     try {
-      await raf.lock(FileLock.exclusive);
+      try {
+        await raf.lock(FileLock.exclusive);
+        locked = true;
+      } on FileSystemException {
+        return null;
+      }
       return await action();
     } finally {
-      try {
-        await raf.unlock();
-      } on FileSystemException {
-        // already unlocked or closed
+      if (locked) {
+        try {
+          await raf.unlock();
+        } on FileSystemException {
+          // already unlocked or closed
+        }
       }
       await raf.close();
     }
@@ -475,6 +492,9 @@ void requirePrivateFolder(String path, {FileMessageFormatter? formatMessage}) {
 Directory createPrivateTempDirectory({String prefix = 'maprisma-', FileMessageFormatter? formatMessage}) {
   if (prefix.contains('/') || prefix.contains('\u0000')) {
     throw ArgumentError(_msg('Invalid temporary folder prefix.', const [], formatMessage));
+  }
+  if (!Platform.isLinux) {
+    return Directory.systemTemp.createTempSync(prefix);
   }
   final libc = _Libc.instance;
   final template = '${Directory.systemTemp.path}/${prefix}XXXXXX';
@@ -653,6 +673,27 @@ class StagingFile {
     FileMessageFormatter? formatMessage,
   }) : _exclusive = exclusive,
        _format = formatMessage {
+    if (!Platform.isLinux) {
+      final type = FileSystemEntity.typeSync(path, followLinks: false);
+      if (type != FileSystemEntityType.notFound) {
+        if (exclusive || type != FileSystemEntityType.file) {
+          throw FileSystemException(_msg('Cannot open staging file', const [], _format), path);
+        }
+      } else {
+        _created = true;
+      }
+      _raf = File(path).openSync(mode: resume ? FileMode.append : FileMode.write);
+      try {
+        _raf!.lockSync(FileLock.exclusive);
+      } on FileSystemException {
+        close();
+        throw StateError(_msg('{0} is locked by another process', [File(path).uri.pathSegments.last], _format));
+      }
+      fd = -1;
+      inode = 0;
+      device = 0;
+      return;
+    }
     final libc = _Libc.instance;
     final name = _text(path);
     OSError? error;
@@ -705,12 +746,17 @@ class StagingFile {
   late int fd;
   late int inode;
   late int device;
+  RandomAccessFile? _raf;
   bool _created = false;
   bool _published = false;
 
-  int get size => fileIdentity('', fd: fd)!.size;
+  int get size => _raf != null ? _raf!.lengthSync() : fileIdentity('', fd: fd)!.size;
 
   void truncate() {
+    if (_raf != null) {
+      _raf!.truncateSync(0);
+      return;
+    }
     if (_Libc.instance.ftruncate(fd, 0) != 0) {
       throw FileSystemException(_msg('Cannot empty staging file', const [], _format), path, _lastError());
     }
@@ -718,6 +764,10 @@ class StagingFile {
 
   void add(List<int> bytes) {
     if (bytes.isEmpty) return;
+    if (_raf != null) {
+      _raf!.writeFromSync(bytes);
+      return;
+    }
     final libc = _Libc.instance;
     final buffer = _allocate(bytes.length);
     try {
@@ -736,12 +786,29 @@ class StagingFile {
   }
 
   void seekEnd() {
+    if (_raf != null) {
+      _raf!.setPositionSync(_raf!.lengthSync());
+      return;
+    }
     if (_Libc.instance.lseek(fd, 0, 2) < 0) {
       throw FileSystemException(_msg('Cannot resume staging file', const [], _format), path, _lastError());
     }
   }
 
   void publish(String target) {
+    if (_raf != null) {
+      _raf!.flushSync();
+      try {
+        _raf!.unlockSync();
+      } on FileSystemException {
+        // ignore
+      }
+      _raf!.closeSync();
+      _raf = null;
+      File(path).renameSync(target);
+      _published = true;
+      return;
+    }
     final now = fileIdentity(path);
     if (_Libc.instance.fsync(fd) != 0 || now?.inode != inode || now?.device != device) {
       throw StateError(_msg('{0} was replaced while writing; nothing was kept', [path], _format));
@@ -751,6 +818,15 @@ class StagingFile {
   }
 
   void close() {
+    if (_raf != null) {
+      try {
+        _raf!.unlockSync();
+      } on FileSystemException {
+        // ignore
+      }
+      _raf!.closeSync();
+      _raf = null;
+    }
     if (fd >= 0) {
       _Libc.instance.close(fd);
       fd = -1;
@@ -883,6 +959,11 @@ String _trimTrailingSlashes(String path) {
 /// symlink or regular file at [path] is refused.
 void makePrivateFolder(String path) {
   if (!Platform.isLinux) {
+    final type = FileSystemEntity.typeSync(path, followLinks: false);
+    if (type == FileSystemEntityType.directory) return;
+    if (type != FileSystemEntityType.notFound) {
+      throw FileSystemException('mkdir', path, const OSError('File exists', 17));
+    }
     Directory(path).createSync(recursive: true);
     return;
   }
@@ -928,6 +1009,16 @@ final class PrivateFolder {
     // a trailing '/' would make the kernel follow a final symlink despite O_NOFOLLOW
     path = _trimTrailingSlashes(path);
     makePrivateFolder(path);
+    if (!Platform.isLinux) {
+      if (FileSystemEntity.typeSync(path, followLinks: false) != FileSystemEntityType.directory) {
+        throw FileSystemException(
+          _msg('not a private folder of yours', const [], formatMessage),
+          path,
+          const OSError('Permission denied', 13),
+        );
+      }
+      return PrivateFolder._(path, -1);
+    }
     final libc = _Libc.instance;
     final name = _text(path);
     int fd;
@@ -962,7 +1053,10 @@ final class PrivateFolder {
 
   /// Sets the pinned folder's mode to `0700` (`fchmod` on its descriptor, never through a
   /// path that could have been swapped). Throws a [FileSystemException] when it fails.
+  String _child(String name) => '$path${Platform.pathSeparator}$name';
+
   void restrictToOwner() {
+    if (!Platform.isLinux) return;
     if (_Libc.instance.fchmod(_fd, 0x1c0) != 0) {
       throw FileSystemException('chmod', path, _lastError());
     }
@@ -971,6 +1065,7 @@ final class PrivateFolder {
   /// [readOwnFile] of [name] in the pinned folder (`openat` on its descriptor).
   OwnFileRead readOwn(String name, {int maxBytes = 512 * 1024}) {
     _plain(name);
+    if (!Platform.isLinux) return readOwnFile(_child(name), maxBytes: maxBytes);
     return _readOwnAt(_fd, name, maxBytes);
   }
 
@@ -979,6 +1074,7 @@ final class PrivateFolder {
   /// it must be a regular file of this account with one hard link). [body] must be synchronous.
   T withLock<T>(String name, T Function() body) {
     _plain(name);
+    if (!Platform.isLinux) return withFileLock(_child(name), body);
     final libc = _Libc.instance;
     final where = '$path/$name';
     final fd = _openLockAt(_fd, name, where);
@@ -995,6 +1091,7 @@ final class PrivateFolder {
   /// Whether an entry of [name] already exists in the folder (including a dangling symlink).
   bool taken(String name) {
     _plain(name);
+    if (!Platform.isLinux) return FileSystemEntity.typeSync(_child(name), followLinks: false) != FileSystemEntityType.notFound;
     return fileIdentity(name, fd: _fd) != null;
   }
 
@@ -1005,6 +1102,11 @@ final class PrivateFolder {
   /// just written), for [removeIfSame]; `null` only if `statx` is unavailable.
   FileIdentity? writeNew(String name, List<int> bytes) {
     _plain(name);
+    if (!Platform.isLinux) {
+      final where = _child(name);
+      writeNewPrivate(where, bytes);
+      return fileIdentity(where, noFollow: true);
+    }
     final libc = _Libc.instance;
     final where = '$path/$name';
     final cName = _text(name);
@@ -1047,6 +1149,7 @@ final class PrivateFolder {
   /// The identity of the entry [name] in the folder, not followed (`null` when there is none).
   FileIdentity? identity(String name) {
     _plain(name);
+    if (!Platform.isLinux) return fileIdentity(_child(name), noFollow: true);
     return fileIdentity(name, fd: _fd);
   }
 
@@ -1055,6 +1158,10 @@ final class PrivateFolder {
   /// not removed. Throws a [FileSystemException] when it fails (also when [name] is missing).
   void unlink(String name) {
     _plain(name);
+    if (!Platform.isLinux) {
+      File(_child(name)).deleteSync();
+      return;
+    }
     final libc = _Libc.instance;
     final cName = _text(name);
     try {
@@ -1090,6 +1197,10 @@ final class PrivateFolder {
   /// Throws a [FileSystemException] when the file is refused or a write fails.
   void append(String name, List<int> bytes) {
     _plain(name);
+    if (!Platform.isLinux) {
+      File(_child(name)).writeAsBytesSync(bytes, mode: FileMode.append, flush: true);
+      return;
+    }
     final libc = _Libc.instance;
     final where = '$path/$name';
     final cName = _text(name);
@@ -1131,6 +1242,10 @@ final class PrivateFolder {
   void rename(String from, String to) {
     _plain(from);
     _plain(to);
+    if (!Platform.isLinux) {
+      File(_child(from)).renameSync(_child(to));
+      return;
+    }
     final libc = _Libc.instance;
     final cFrom = _text(from);
     final cTo = _text(to);
@@ -1148,6 +1263,10 @@ final class PrivateFolder {
   /// sibling file and `renameat`s it into place. A symlink at [name] is replaced, never followed.
   void replace(String name, List<int> bytes) {
     _plain(name);
+    if (!Platform.isLinux) {
+      atomicPrivateWriteBytes(_child(name), bytes);
+      return;
+    }
     final libc = _Libc.instance;
     final temp = '.$name.${_tempSuffix()}.tmp';
     writeNew(temp, bytes);

@@ -106,7 +106,13 @@ String describeError(Object error, {String language = 'en', MessageFormatter? fm
 /// [path] with `$HOME` / `%USERPROFILE%` shortened to `~` (null when empty).
 String? _shortPath(String? path) {
   if (path == null || path.isEmpty) return null;
-  final home = userHome();
+  final e = Platform.environment;
+  final hasHome = (e['HOME'] ?? '').isNotEmpty ||
+      (e['USERPROFILE'] ?? '').isNotEmpty ||
+      (e['HOMEDRIVE'] ?? '').isNotEmpty ||
+      (e['HOMEPATH'] ?? '').isNotEmpty;
+  if (!hasHome) return path;
+  final home = userHome(e);
   if (home.length > 1 && (path == home || path.startsWith('$home/') || path.startsWith('$home\\'))) {
     return '~${path.substring(home.length)}';
   }
