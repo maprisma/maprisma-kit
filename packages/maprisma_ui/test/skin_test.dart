@@ -3,9 +3,13 @@
 // radii, ThemeData compared field by field.
 // ignore_for_file: deprecated_member_use_from_same_package
 
+import 'dart:io';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:maprisma_core_kit/desktop.dart' show readWindowsFile, writeWindowsSetting;
+import 'package:maprisma_core_kit/files.dart' show fileStatStamp;
 import 'package:maprisma_ui/settings.dart' show MaprismaStyleExtension;
 import 'package:maprisma_ui/skin.dart';
 
@@ -436,5 +440,129 @@ void main() {
     expect(a.lerp(null, 0.3), a);
     expect(a.copyWith(style: skinStyle('zen')).style, skinStyle('zen'));
     expect(b.copyWith(skin: 'x').style, skinStyle('cozy'));
+  });
+
+  test('skinStyle returns null for follow', () {
+    expect(skinStyle(followSkin), isNull);
+    expect(skinStyle(' FOLLOW '), isNull);
+  });
+
+  group('GlobalSkinWatcher', () {
+    late Directory tmp;
+    late Map<String, String> env;
+
+    setUp(() {
+      tmp = Directory.systemTemp.createTempSync('ui-global-skin-');
+      env = {'HOME': tmp.path, 'XDG_CONFIG_HOME': '${tmp.path}/config', 'XDG_STATE_HOME': '${tmp.path}/state'};
+    });
+    tearDown(() => tmp.deleteSync(recursive: true));
+
+    test('resolves initial global skin and updates on refreshAll', () async {
+      final watcher = GlobalSkinWatcher(every: const Duration(hours: 1), env: env);
+      addTearDown(watcher.dispose);
+      expect(watcher.value, 'native');
+
+      await writeGlobalSkin('synthwave', env);
+      GlobalSkinWatcher.refreshAll();
+      expect(watcher.value, 'synthwave');
+
+      await writeWindowsSetting(skinKey, 'follow', env);
+      watcher.refresh();
+      expect(watcher.value, 'native');
+    });
+
+    test('refreshAll tolerates a listener disposing another watcher', () async {
+      final w1 = GlobalSkinWatcher(every: const Duration(hours: 1), env: env);
+      final w2 = GlobalSkinWatcher(every: const Duration(hours: 1), env: env);
+      final w3 = GlobalSkinWatcher(every: const Duration(hours: 1), env: env);
+      addTearDown(w1.dispose);
+      addTearDown(w3.dispose);
+      var disposed = false;
+      w1.addListener(() {
+        if (!disposed) {
+          disposed = true;
+          w2.dispose();
+        }
+      });
+
+      await writeGlobalSkin('zen', env);
+      expect(() => GlobalSkinWatcher.refreshAll(), returnsNormally);
+      expect(disposed, isTrue);
+      expect(w1.value, 'zen');
+      expect(w3.value, 'zen');
+    });
+
+    test('skips re-reading unchanged windows.json and notifies only on skin change', () async {
+      await writeGlobalSkin('cozy', env);
+      var reads = 0;
+      var notifications = 0;
+      final watcher = GlobalSkinWatcher(
+        every: const Duration(milliseconds: 25),
+        env: env,
+        watchDirectory: false,
+        readSettings: (e) {
+          reads++;
+          return readWindowsFile(e);
+        },
+      );
+      addTearDown(watcher.dispose);
+      watcher.addListener(() => notifications++);
+
+      expect(watcher.value, 'cozy');
+      expect(reads, 1);
+
+      await Future<void>.delayed(const Duration(milliseconds: 90));
+      watcher.refresh();
+      watcher.refresh();
+      expect(reads, 1);
+      expect(notifications, 0);
+
+      await writeWindowsSetting('style', 'glassy', env);
+      watcher.refresh();
+      expect(reads, 2);
+      expect(notifications, 0);
+
+      await writeGlobalSkin('terminal', env);
+      watcher.refresh();
+      expect(reads, 3);
+      expect(watcher.value, 'terminal');
+      expect(notifications, 1);
+    });
+
+    test('pause() stops polling and resume() catches up', () async {
+      await writeGlobalSkin('native', env);
+      var stats = 0;
+      var reads = 0;
+      final watcher = GlobalSkinWatcher(
+        every: const Duration(milliseconds: 20),
+        env: env,
+        watchDirectory: false,
+        statFile: (path) {
+          stats++;
+          return fileStatStamp(path, noFollow: true);
+        },
+        readSettings: (e) {
+          reads++;
+          return readWindowsFile(e);
+        },
+      );
+      addTearDown(watcher.dispose);
+
+      watcher.pause();
+      expect(watcher.paused, isTrue);
+      final statsAtPause = stats;
+      final readsAtPause = reads;
+
+      await writeGlobalSkin('disco', env);
+      await Future<void>.delayed(const Duration(milliseconds: 80));
+      expect(stats, statsAtPause);
+      expect(reads, readsAtPause);
+      expect(watcher.value, 'native');
+
+      watcher.resume();
+      expect(watcher.paused, isFalse);
+      expect(watcher.value, 'disco');
+      expect(reads, readsAtPause + 1);
+    });
   });
 }
