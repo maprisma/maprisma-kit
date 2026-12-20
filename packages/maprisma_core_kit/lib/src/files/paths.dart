@@ -3,7 +3,7 @@ import 'dart:io';
 import 'package:path/path.dart' as p;
 
 /// Which Linux desktop environment is running.
-enum DesktopId { cosmic, kde, hyprland, other }
+enum DesktopId { cosmic, kde, hyprland, gnome, other }
 
 /// The user's home directory from [env] (defaults to [Platform.environment]).
 String userHome([Map<String, String>? env]) {
@@ -135,6 +135,7 @@ DesktopId detectDesktop([Map<String, String>? env, String? overrideEnvVar]) {
       return DesktopId.kde;
     }
     if (names.contains('HYPRLAND')) return DesktopId.hyprland;
+    if (names.contains('GNOME')) return DesktopId.gnome;
     return null;
   }
 

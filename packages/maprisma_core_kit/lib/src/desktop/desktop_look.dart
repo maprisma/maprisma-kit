@@ -225,7 +225,7 @@ Map<String, dynamic> desktopLook({
     DesktopId.cosmic => _cosmicColors(pth, dark: cosmicDark),
     DesktopId.kde => _kdeColorsFromText(kdeGlobals!),
     DesktopId.hyprland => _shellColors(pth),
-    DesktopId.other => <String, String>{},
+    DesktopId.gnome || DesktopId.other => <String, String>{},
   };
   final bg = colors['background'];
   return {
@@ -235,7 +235,7 @@ Map<String, dynamic> desktopLook({
       DesktopId.cosmic => _cosmicRounding(pth, dark: cosmicDark),
       DesktopId.kde => 8,
       DesktopId.hyprland => hyprRounding?.clamp(0, 64),
-      DesktopId.other => null,
+      DesktopId.gnome || DesktopId.other => null,
     },
     'is_dark': bg == null ? null : _isDarkHex(bg),
     'fonts': _desktopFonts(id, pth, gtkFonts: gtkFonts, kdeGlobals: kdeGlobals),
@@ -253,7 +253,9 @@ Future<Map<String, dynamic>> readDesktopLook({
 }) async {
   final id = desktop ?? detectDesktop(env);
   final rounding = id == DesktopId.hyprland ? await (hypr ?? HyprRounding.shared).read() : null;
-  final fonts = id == DesktopId.hyprland || id == DesktopId.other ? await (gtk ?? GtkFonts.shared).read() : null;
+  final fonts = id == DesktopId.hyprland || id == DesktopId.gnome || id == DesktopId.other
+      ? await (gtk ?? GtkFonts.shared).read()
+      : null;
   return desktopLook(desktop: id, env: env, paths: paths, hyprRounding: rounding, gtkFonts: fonts);
 }
 
@@ -305,7 +307,9 @@ Future<Map<String, String>> readDesktopFonts({
   GtkFonts? gtk,
 }) async {
   final id = desktop ?? detectDesktop(env);
-  final fonts = id == DesktopId.hyprland || id == DesktopId.other ? await (gtk ?? GtkFonts.shared).read() : null;
+  final fonts = id == DesktopId.hyprland || id == DesktopId.gnome || id == DesktopId.other
+      ? await (gtk ?? GtkFonts.shared).read()
+      : null;
   return desktopFonts(desktop: id, env: env, paths: paths, gtkFonts: fonts);
 }
 

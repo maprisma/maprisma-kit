@@ -51,11 +51,12 @@ void main() {
     expect(desktopKind({'XDG_CURRENT_DESKTOP': 'COSMIC'}), DesktopId.cosmic);
     expect(desktopKind({'XDG_CURRENT_DESKTOP': 'KDE'}), DesktopId.kde);
     expect(desktopKind({'XDG_CURRENT_DESKTOP': 'Hyprland'}), DesktopId.hyprland);
-    expect(desktopKind({'XDG_CURRENT_DESKTOP': 'GNOME'}), DesktopId.other);
+    expect(desktopKind({'XDG_CURRENT_DESKTOP': 'GNOME'}), DesktopId.gnome);
     expect(
       desktopKind({'XDG_CURRENT_DESKTOP': 'GNOME', 'HYPRLAND_INSTANCE_SIGNATURE': 'sig'}),
-      DesktopId.other,
+      DesktopId.gnome,
     );
+    expect(desktopKind({'XDG_CURRENT_DESKTOP': 'XFCE'}), DesktopId.other);
     expect(desktopKind({'XDG_SESSION_DESKTOP': 'COSMIC'}), DesktopId.cosmic);
     expect(desktopKind({'DESKTOP_SESSION': '/usr/share/wayland-sessions/plasma'}), DesktopId.kde);
     expect(desktopKind({'KDE_FULL_SESSION': 'true'}), DesktopId.kde);
