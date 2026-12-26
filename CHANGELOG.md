@@ -5,6 +5,11 @@ All notable changes to `maprisma-kit` (`maprisma_core_kit` and `maprisma_ui`) ar
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.8.13] - 2026-12-26
+
+### Added
+- Add shared Windows tray icon & autostart runner helper (`runner/windows_tray.h`, `runner/windows_tray.cpp`) and `maprisma_ui` settings widgets (`WindowsTrayClient`, `WindowsTraySettingsSection`, `WindowsTraySettingsItems`, `TrayStrings` in 8 languages).
+
 ## [0.8.12] - 2026-12-19
 
 ### Changed
