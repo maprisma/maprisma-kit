@@ -266,7 +266,7 @@ class _WindowsTraySettingsItemsState extends State<WindowsTraySettingsItems> {
     if (!Platform.isWindows && !widget.forceShowForTest) {
       return const SizedBox.shrink();
     }
-    if (_loaded && !_state.supported) {
+    if (!_loaded || !_state.supported) {
       return const SizedBox.shrink();
     }
     final s = TrayStrings.of(context, language: widget.language);
