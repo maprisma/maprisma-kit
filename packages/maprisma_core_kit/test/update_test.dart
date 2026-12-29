@@ -1096,5 +1096,284 @@ void main() {
       expect(appImage.readAsBytesSync(), payload);
       expect(fileIdentity(appImage.path, noFollow: true)!.mode & 0x1ff, 0x1ed);
     });
+
+    test('platform asset filtering ignores cross-OS releases from feed and cache', () async {
+      ReleaseAsset mkAsset(String name, {String version = '0.6.0'}) => ReleaseAsset(
+        name: name,
+        size: 1024,
+        url: Uri.parse('https://github.com/maprisma/radio/releases/download/v$version/$name'),
+      );
+
+      // Direct helper checks.
+      expect(hasAssetsForCurrentPlatform(const [], operatingSystem: 'linux'), isTrue);
+      expect(hasAssetsForCurrentPlatform(const [], operatingSystem: 'windows'), isTrue);
+      expect(
+        hasAssetsForCurrentPlatform(
+          [mkAsset('Maprisma-Radio-0.6.0-Windows-x64.zip'), mkAsset('Maprisma-Radio-0.6.0-Setup.exe')],
+          operatingSystem: 'linux',
+        ),
+        isFalse,
+      );
+      expect(
+        hasAssetsForCurrentPlatform(
+          [
+            mkAsset('Maprisma-Radio-0.6.0-macos-arm64.tar.gz'),
+            mkAsset('Maprisma-Radio-0.6.0-darwin-x64.tar.gz'),
+          ],
+          operatingSystem: 'linux',
+        ),
+        isFalse,
+      );
+      expect(
+        hasAssetsForCurrentPlatform(
+          [mkAsset('Maprisma-Radio-0.6.0-x86_64.AppImage.sha256')],
+          operatingSystem: 'linux',
+        ),
+        isFalse,
+      );
+      expect(
+        hasAssetsForCurrentPlatform(
+          [mkAsset('Maprisma-Radio-0.6.0-x86_64.AppImage')],
+          operatingSystem: 'linux',
+        ),
+        isTrue,
+      );
+      expect(
+        hasAssetsForCurrentPlatform(
+          [mkAsset('Maprisma-Radio-0.6.0-linux.tar.gz')],
+          operatingSystem: 'linux',
+        ),
+        isTrue,
+      );
+      expect(
+        hasAssetsForCurrentPlatform(
+          [mkAsset('Maprisma-Radio-0.6.0-x86_64.AppImage'), mkAsset('Maprisma-Radio-0.6.0.tar.gz')],
+          operatingSystem: 'windows',
+        ),
+        isFalse,
+      );
+      expect(
+        hasAssetsForCurrentPlatform(
+          [mkAsset('Maprisma-Radio-0.6.0-Windows-x64.zip')],
+          operatingSystem: 'windows',
+        ),
+        isTrue,
+      );
+      expect(
+        hasAssetsForCurrentPlatform(
+          [mkAsset('Maprisma-Radio-0.6.0.dmg')],
+          operatingSystem: 'macos',
+        ),
+        isTrue,
+      );
+      expect(
+        hasAssetsForCurrentPlatform(
+          [mkAsset('Maprisma-Radio-0.6.0.exe')],
+          operatingSystem: 'freebsd',
+        ),
+        isTrue,
+      );
+
+      final app = UpdateApp(
+        id: 'radio',
+        repo: 'maprisma/radio',
+        assetPrefix: 'Maprisma-Radio',
+        version: '0.5.8',
+      );
+
+      // 1. Linux ignores pre-existing cached Windows-only release on start() and from feed on checkNow().
+      final linuxPaths = UpdatePaths(
+        configFile: p.join(tmp.path, 'plat_linux/updates.json'),
+        cacheDir: p.join(tmp.path, 'plat_linux/cache'),
+      );
+      final linuxStore = UpdateStore(linuxPaths);
+      linuxStore.writeAppCache(
+        'radio',
+        AppUpdateCache(
+          current: '0.5.8',
+          latest: '0.6.0',
+          releaseUrl: Uri.parse('https://github.com/maprisma/radio/releases/tag/v0.6.0'),
+          assets: [
+            mkAsset('Maprisma-Radio-0.6.0-Windows-x64.zip'),
+            mkAsset('Maprisma-Radio-0.6.0-Setup.exe'),
+          ],
+        ),
+      );
+
+      final linuxFetcher = _FakeFetcher()
+        ..replies[defaultReleasesUrl] = Reply(
+          200,
+          jsonEncode({
+            'ok': true,
+            'repos': {
+              'maprisma/radio': {
+                'version': 'v0.6.0',
+                'releaseUrl': 'https://github.com/maprisma/radio/releases/tag/v0.6.0',
+                'assets': [
+                  {
+                    'name': 'Maprisma-Radio-0.6.0-Windows-x64.zip',
+                    'size': 2048,
+                    'url': 'https://github.com/maprisma/radio/releases/download/v0.6.0/Maprisma-Radio-0.6.0-Windows-x64.zip',
+                  },
+                  {
+                    'name': 'Maprisma-Radio-0.6.0-Setup.exe',
+                    'size': 4096,
+                    'url': 'https://github.com/maprisma/radio/releases/download/v0.6.0/Maprisma-Radio-0.6.0-Setup.exe',
+                  },
+                ],
+              },
+            },
+          }),
+        )
+        ..replies[defaultCompatFeedUrl] = Reply(200, jsonEncode({'schema': 1, 'advisories': []}));
+
+      final linuxUpdater = Updater(
+        app,
+        fetcher: linuxFetcher,
+        paths: linuxPaths,
+        operatingSystem: 'linux',
+        environment: const {'XDG_CURRENT_DESKTOP': 'COSMIC'},
+        runCommand: (_, {timeout = const Duration(seconds: 2), maxBytes = 256 * 1024, okCodes = const {0}}) async => null,
+      );
+      addTearDown(linuxUpdater.dispose);
+
+      // Even before checkNow(), start() must ignore the cached Windows-only release.
+      await linuxUpdater.start();
+      expect(linuxUpdater.current.hasUpdate, isFalse);
+      expect(linuxUpdater.current.latest, isNull);
+
+      final linuxFeedStatus = await linuxUpdater.checkNow(force: true);
+      expect(linuxFeedStatus.hasUpdate, isFalse);
+      expect(linuxFeedStatus.latest, isNull);
+      expect(linuxStore.readAppCache('radio')?.latest, isNull);
+
+      // 2. Linux accepts .AppImage, .tar.gz, and empty assets.
+      for (final assetList in [
+        [
+          {
+            'name': 'Maprisma-Radio-0.6.1-x86_64.AppImage',
+            'size': 2048,
+            'url': 'https://github.com/maprisma/radio/releases/download/v0.6.1/Maprisma-Radio-0.6.1-x86_64.AppImage',
+          },
+        ],
+        [
+          {
+            'name': 'Maprisma-Radio-0.6.1-linux-x64.tar.gz',
+            'size': 2048,
+            'url': 'https://github.com/maprisma/radio/releases/download/v0.6.1/Maprisma-Radio-0.6.1-linux-x64.tar.gz',
+          },
+        ],
+        <Map<String, dynamic>>[],
+      ]) {
+        linuxFetcher.replies[defaultReleasesUrl] = Reply(
+          200,
+          jsonEncode({
+            'ok': true,
+            'repos': {
+              'maprisma/radio': {
+                'version': 'v0.6.1',
+                'releaseUrl': 'https://github.com/maprisma/radio/releases/tag/v0.6.1',
+                'assets': assetList,
+              },
+            },
+          }),
+        );
+        final st = await linuxUpdater.checkNow(force: true);
+        expect(st.hasUpdate, isTrue);
+        expect(st.latest?.version, '0.6.1');
+      }
+
+      // 3. Windows ignores Linux-only .AppImage/.tar.gz release and accepts .exe/-Windows-x64.zip.
+      final winPaths = UpdatePaths(
+        configFile: p.join(tmp.path, 'plat_win/updates.json'),
+        cacheDir: p.join(tmp.path, 'plat_win/cache'),
+      );
+      final winFetcher = _FakeFetcher()
+        ..replies[defaultReleasesUrl] = Reply(
+          200,
+          jsonEncode({
+            'ok': true,
+            'repos': {
+              'maprisma/radio': {
+                'version': 'v0.6.2',
+                'releaseUrl': 'https://github.com/maprisma/radio/releases/tag/v0.6.2',
+                'assets': [
+                  {
+                    'name': 'Maprisma-Radio-0.6.2-x86_64.AppImage',
+                    'size': 2048,
+                    'url': 'https://github.com/maprisma/radio/releases/download/v0.6.2/Maprisma-Radio-0.6.2-x86_64.AppImage',
+                  },
+                  {
+                    'name': 'Maprisma-Radio-0.6.2-linux.tar.gz',
+                    'size': 2048,
+                    'url': 'https://github.com/maprisma/radio/releases/download/v0.6.2/Maprisma-Radio-0.6.2-linux.tar.gz',
+                  },
+                ],
+              },
+            },
+          }),
+        )
+        ..replies[defaultCompatFeedUrl] = Reply(200, jsonEncode({'schema': 1, 'advisories': []}));
+
+      final winUpdater = Updater(
+        app,
+        fetcher: winFetcher,
+        paths: winPaths,
+        operatingSystem: 'windows',
+        environment: const {},
+        runCommand: (_, {timeout = const Duration(seconds: 2), maxBytes = 256 * 1024, okCodes = const {0}}) async => null,
+      );
+      addTearDown(winUpdater.dispose);
+
+      final winLinuxOnly = await winUpdater.checkNow(force: true);
+      expect(winLinuxOnly.hasUpdate, isFalse);
+      expect(winLinuxOnly.latest, isNull);
+
+      winFetcher.replies[defaultReleasesUrl] = Reply(
+        200,
+        jsonEncode({
+          'ok': true,
+          'repos': {
+            'maprisma/radio': {
+              'version': 'v0.6.2',
+              'releaseUrl': 'https://github.com/maprisma/radio/releases/tag/v0.6.2',
+              'assets': [
+                {
+                  'name': 'Maprisma-Radio-0.6.2-Windows-x64.zip',
+                  'size': 2048,
+                  'url': 'https://github.com/maprisma/radio/releases/download/v0.6.2/Maprisma-Radio-0.6.2-Windows-x64.zip',
+                },
+              ],
+            },
+          },
+        }),
+      );
+      final winZip = await winUpdater.checkNow(force: true);
+      expect(winZip.hasUpdate, isTrue);
+      expect(winZip.latest?.version, '0.6.2');
+
+      winFetcher.replies[defaultReleasesUrl] = Reply(
+        200,
+        jsonEncode({
+          'ok': true,
+          'repos': {
+            'maprisma/radio': {
+              'version': 'v0.6.3',
+              'releaseUrl': 'https://github.com/maprisma/radio/releases/tag/v0.6.3',
+              'assets': [
+                {
+                  'name': 'Maprisma-Radio-0.6.3-Setup.exe',
+                  'size': 2048,
+                  'url': 'https://github.com/maprisma/radio/releases/download/v0.6.3/Maprisma-Radio-0.6.3-Setup.exe',
+                },
+              ],
+            },
+          },
+        }),
+      );
+      final winExe = await winUpdater.checkNow(force: true);
+      expect(winExe.hasUpdate, isTrue);
+      expect(winExe.latest?.version, '0.6.3');
+    });
   });
 }

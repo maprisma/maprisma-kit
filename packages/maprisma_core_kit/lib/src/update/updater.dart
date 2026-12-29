@@ -61,6 +61,7 @@ final class Updater {
     int? jitterSeconds,
     Duration? lockTimeout,
     Duration? lockRetryInterval,
+    String? operatingSystem,
     this.debugBeforeSwapHook,
   }) : _clock = clock ?? DateTime.now,
        _env = environment ?? Platform.environment,
@@ -70,6 +71,7 @@ final class Updater {
        _spawnDetached = spawnDetached ?? _defaultSpawnDetached,
        _urlOpener = urlOpener,
        _jitterSeconds = jitterSeconds,
+       _operatingSystem = operatingSystem ?? Platform.operatingSystem,
        _paths = paths ?? UpdatePaths(environment: environment ?? Platform.environment) {
     _store = UpdateStore(
       _paths,
@@ -114,6 +116,7 @@ final class Updater {
   final DetachedProcessSpawner _spawnDetached;
   final Future<void> Function(Uri url)? _urlOpener;
   final int? _jitterSeconds;
+  final String _operatingSystem;
   final UpdatePaths _paths;
 
   late final UpdateStore _store;
@@ -920,6 +923,10 @@ final class Updater {
       }
     }
 
+    if (!hasAssetsForCurrentPlatform(assets, operatingSystem: _operatingSystem)) {
+      return null;
+    }
+
     return ReleaseInfo(
       version: semver.normalized,
       releaseUrl: releaseUri,
@@ -1031,6 +1038,9 @@ final class Updater {
     if (uri == null || !isAllowedReleasePageUri(uri, extraAllowedHosts: extraAllowedHosts)) {
       return null;
     }
+    if (!hasAssetsForCurrentPlatform(cache.assets, operatingSystem: _operatingSystem)) {
+      return null;
+    }
     return ReleaseInfo(version: cache.latest!, releaseUrl: uri, assets: cache.assets);
   }
 
@@ -1133,5 +1143,62 @@ final class Updater {
       environment: environment,
       includeParentEnvironment: false,
     );
+  }
+}
+
+/// Returns whether [assets] contains at least one downloadable artifact for
+/// [operatingSystem] (defaults to [Platform.operatingSystem]).
+///
+/// Returns `true` when [assets] is empty (legacy feeds that omit `assets`) or
+/// when [operatingSystem] is an unrecognized platform.
+bool hasAssetsForCurrentPlatform(
+  List<ReleaseAsset> assets, {
+  String? operatingSystem,
+}) {
+  if (assets.isEmpty) return true;
+  final os = (operatingSystem ?? Platform.operatingSystem).toLowerCase();
+
+  switch (os) {
+    case 'linux':
+      const linuxExts = [
+        '.appimage',
+        '.tar.gz',
+        '.tar.xz',
+        '.tar.zst',
+        '.deb',
+        '.rpm',
+        '.pkg.tar.zst',
+      ];
+      const nonLinuxMarkers = [
+        'macos',
+        'darwin',
+        'windows',
+        'win32',
+        'win64',
+      ];
+      return assets.any((a) {
+        final lower = a.name.toLowerCase();
+        if (lower.endsWith('.sha256')) return false;
+        if (nonLinuxMarkers.any(lower.contains)) return false;
+        return linuxExts.any(lower.endsWith);
+      });
+    case 'windows':
+      return assets.any((a) {
+        final lower = a.name.toLowerCase();
+        if (lower.endsWith('.sha256')) return false;
+        return lower.endsWith('.exe') ||
+            lower.endsWith('.msi') ||
+            (lower.contains('windows') && lower.endsWith('.zip'));
+      });
+    case 'macos':
+      return assets.any((a) {
+        final lower = a.name.toLowerCase();
+        if (lower.endsWith('.sha256')) return false;
+        if (lower.endsWith('.dmg') || lower.endsWith('.pkg')) return true;
+        final isMacTag = lower.contains('macos') || lower.contains('darwin');
+        return isMacTag && (lower.endsWith('.zip') || lower.endsWith('.tar.gz'));
+      });
+    default:
+      return true;
   }
 }
