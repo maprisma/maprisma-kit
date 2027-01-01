@@ -178,9 +178,9 @@ void main() {
       ..parent.createSync(recursive: true)
       ..writeAsStringSync('#!/bin/sh\n');
     chmodPath(localBin.path, 0x1ed);
-    expect(await findHelperCommand('toolx', home, env), localBin.path);
+    expect(await findHelperCommand('toolx', home, env), predicate<String>((path) => p.equals(path, localBin.path)));
     expect(await findHelperCommand('../bad', home, env), isNull);
-    expect(miseShims(home, {'MISE_DATA_DIR': '/m'}), '/m/shims');
+    expect(miseShims(home, {'MISE_DATA_DIR': '/m'}), p.join('/m', 'shims'));
   });
 
   test('effectiveHelperEnvironment and findHelperCommand load PATH from environment.d/*.conf', () async {
@@ -203,5 +203,5 @@ void main() {
 
     expect(await findHelperCommand('agy', home, baseEnv), p.join(customBin, 'agy'));
     expect(await findHelperCommand('pi', home, baseEnv), p.join(customBin, 'pi'));
-  });
+  }, skip: Platform.isWindows ? 'systemd environment.d uses Unix PATH entries' : false);
 }

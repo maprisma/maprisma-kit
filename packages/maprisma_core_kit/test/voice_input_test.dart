@@ -95,11 +95,27 @@ void main() {
     }
 
     test('executable prefers ~/.local/bin over PATH', () async {
-      expect(VoiceInput.executable(), '${fake.dir.path}/bin/maprisma-voice');
+      final name = Platform.isWindows ? 'maprisma-voice.exe' : 'maprisma-voice';
+      final fromPath = File('${fake.dir.path}/bin/$name');
+      if (Platform.isWindows) {
+        VoiceInput.environment!['PATH'] = ';.;"${fromPath.parent.path}";';
+      }
+      expect(FileSystemEntity.identicalSync(VoiceInput.executable()!, fromPath.path), isTrue);
       final local = Directory('${fake.dir.path}/home/.local/bin')..createSync(recursive: true);
-      File('${fake.dir.path}/bin/maprisma-voice').copySync('${local.path}/maprisma-voice');
-      chmodPath('${local.path}/maprisma-voice', 0x1ed);
-      expect(VoiceInput.executable(), '${local.path}/maprisma-voice');
+      final preferred = fromPath.copySync('${local.path}/$name');
+      chmodPath(preferred.path, 0x1ed);
+      expect(FileSystemEntity.identicalSync(VoiceInput.executable()!, preferred.path), isTrue);
+    });
+
+    test('immediate dispose after cancel drains the pending command before closing stdin', () async {
+      final s = await VoiceInput.start(appId: 'com.maprisma.Test');
+      final seen = await until(s, (e) => e is VoicePartial, () {
+        s.cancel();
+        s.dispose();
+      });
+      expect((seen.last as VoiceClosed).reason, 'cancelled');
+      await s.exitCode.timeout(const Duration(seconds: 5));
+      expect(fake.stdinLines, ['cancel']);
     });
 
     test('finish flow returns final text and exits 0', () async {
@@ -115,10 +131,12 @@ void main() {
       final s1 = await VoiceInput.start(appId: 'com.maprisma.Test', release: false);
       final seen1 = await until(s1, (e) => e is VoiceStateEvent && e.state == 'listening', s1.cancel);
       expect((seen1.last as VoiceClosed).reason, 'cancelled');
+      await s1.exitCode.timeout(const Duration(seconds: 5));
 
       final s2 = await VoiceInput.start(appId: 'com.maprisma.Test');
       final seen2 = await until(s2, (e) => e is VoicePartial, s2.dispose);
       expect((seen2.last as VoiceClosed).reason, 'cancelled');
+      await s2.exitCode.timeout(const Duration(seconds: 5));
     });
 
     test('hanging status is killed and reaped', () async {

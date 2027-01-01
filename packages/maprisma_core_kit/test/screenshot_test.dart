@@ -5,12 +5,12 @@ import 'package:maprisma_core_kit/screenshot.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import 'private_expectations.dart';
+
 void main() {
   late Directory folder;
   setUp(() => folder = Directory.systemTemp.createTempSync('kit-shot-'));
   tearDown(() => folder.deleteSync(recursive: true));
-
-  int mode(String path) => FileStat.statSync(path).mode & 0x1ff;
 
   test('freeScreenshotName avoids collisions with PNGs, notes, and dangling symlinks', () {
     final handle = PrivateFolder.open(folder.path);
@@ -39,13 +39,13 @@ void main() {
     final at = DateTime(2026, 11, 10, 12, 0, 0);
     final first = saveScreenshot(where, [0x89, 0x50, 0x4e, 0x47], filePrefix: 'maprisma-demo', at: at);
     expect(p.basename(first), 'maprisma-demo-20261110-120000.png');
-    expect(mode(where), 0x1c0);
-    expect(mode(first), 0x180);
+    expectPrivateDirectory(where);
+    expectPrivateFile(first);
 
     expect(saveScreenshotNote(first, '   '), isNull);
     final note = saveScreenshotNote(first, ' Broken layout ')!;
     expect(File(note).readAsStringSync(), 'Broken layout\n');
-    expect(mode(note), 0x180);
+    expectPrivateFile(note);
     expect(() => saveScreenshotNote(first, 'again'), throwsA(isA<FileSystemException>()));
 
     final second = saveScreenshot(where, [1], filePrefix: 'maprisma-demo', at: at);

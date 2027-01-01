@@ -8,6 +8,8 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:path/path.dart' as p;
+
 import '../clock/clock.dart';
 
 /// Parsed response of `maprisma-voice status --json`.
@@ -238,6 +240,23 @@ abstract final class VoiceInput {
   static String? executable() {
     if (environment == null && Platform.environment['FLUTTER_TEST'] == 'true') return null;
     final env = _env;
+    if (Platform.isWindows) {
+      final profile = env['USERPROFILE'] ?? env['HOME'] ?? '';
+      final dirs = [
+        if (profile.isNotEmpty) p.join(profile, '.local', 'bin'),
+        ...(env['PATH'] ?? '').split(';'),
+      ];
+      for (final raw in dirs) {
+        final entry = raw.trim();
+        final dir = entry.length >= 2 && entry.startsWith('"') && entry.endsWith('"')
+            ? entry.substring(1, entry.length - 1)
+            : entry;
+        if (!p.isAbsolute(dir)) continue;
+        final path = p.join(dir, 'maprisma-voice.exe');
+        if (File(path).existsSync()) return path;
+      }
+      return null;
+    }
     final home = env['HOME'] ?? '';
     final candidates = <String>[
       if (home.isNotEmpty) '$home/.local/bin/maprisma-voice',
@@ -381,6 +400,7 @@ final class VoiceSession {
   bool _errored = false;
   bool _closed = false;
   bool _stdinClosed = false;
+  Future<void> _pendingInput = Future<void>.value();
   bool _stdoutClosed = false;
   int? _exit;
 
@@ -439,12 +459,14 @@ final class VoiceSession {
 
   void _write(String line) {
     if (_stdinClosed) return;
-    try {
+    // A fast reply can close the session before the pipe has finished
+    // flushing. Serialize writes and close so the sink is never bound twice.
+    _pendingInput = _pendingInput.then<void>((_) async {
       _process.stdin.write(line);
-      _process.stdin.flush().catchError((_) {});
-    } on Object {
-      // process already gone; exitCode will handle cleanup
-    }
+      await _process.stdin.flush();
+    }).catchError((_) {
+      // The process may already be gone. exitCode handles cleanup.
+    });
   }
 
   /// Stops listening and asks the service to transcribe.
@@ -469,7 +491,7 @@ final class VoiceSession {
   void _closeStdin() {
     if (_stdinClosed) return;
     _stdinClosed = true;
-    _process.stdin.close().catchError((_) {});
+    _pendingInput.then<void>((_) => _process.stdin.close()).ignore();
   }
 
   /// Closes stdin (cancelling any active session) and terminates the process after [VoiceInput.grace].

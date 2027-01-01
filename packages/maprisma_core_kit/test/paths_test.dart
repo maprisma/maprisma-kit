@@ -8,10 +8,10 @@ void main() {
   test('XDG helpers use absolute overrides and fall back to HOME defaults', () {
     final base = {'HOME': '/home/alice'};
     expect(userHome(base), '/home/alice');
-    expect(xdgConfigHome(base), '/home/alice/.config');
-    expect(xdgStateHome(base), '/home/alice/.local/state');
-    expect(xdgDataHome(base), '/home/alice/.local/share');
-    expect(xdgCacheHome(base), '/home/alice/.cache');
+    expect(xdgConfigHome(base), p.join('/home/alice', '.config'));
+    expect(xdgStateHome(base), p.join('/home/alice', '.local', 'state'));
+    expect(xdgDataHome(base), p.join('/home/alice', '.local', 'share'));
+    expect(xdgCacheHome(base), p.join('/home/alice', '.cache'));
 
     // Relative XDG overrides are ignored per XDG Base Directory Specification.
     final rel = {
@@ -21,8 +21,8 @@ void main() {
       'XDG_DATA_HOME': '/custom/data',
       'XDG_CACHE_HOME': '/custom/cache',
     };
-    expect(xdgConfigHome(rel), '/home/alice/.config');
-    expect(xdgStateHome(rel), '/home/alice/.local/state');
+    expect(xdgConfigHome(rel), p.join('/home/alice', '.config'));
+    expect(xdgStateHome(rel), p.join('/home/alice', '.local', 'state'));
     expect(xdgDataHome(rel), '/custom/data');
     expect(xdgCacheHome(rel), '/custom/cache');
   });
@@ -71,7 +71,8 @@ void main() {
     final live = {'XDG_CURRENT_DESKTOP': '', 'HYPRLAND_INSTANCE_SIGNATURE': 'abc', 'XDG_RUNTIME_DIR': runtime.path};
     expect(desktopKind(live), DesktopId.other);
     File(p.join(runtime.path, 'hypr', 'abc', '.socket.sock')).createSync(recursive: true);
-    expect(desktopKind(live), DesktopId.hyprland);
+    // A Windows drive path cannot identify a live Linux Hyprland socket.
+    expect(desktopKind(live), Platform.isWindows ? DesktopId.other : DesktopId.hyprland);
     expect(desktopKind({...live, 'XDG_CURRENT_DESKTOP': 'KDE'}), DesktopId.kde);
   });
 }

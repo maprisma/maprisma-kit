@@ -5,6 +5,9 @@ import 'package:maprisma_core_kit/net.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import 'hard_link.dart';
+import 'private_expectations.dart';
+
 final class _EtagFetcher implements Fetcher {
   final etags = <String?>[];
   @override
@@ -17,7 +20,20 @@ final class _EtagFetcher implements Fetcher {
 SecurityContext _makeSelfSignedContext(Directory dir) {
   final certPath = p.join(dir.path, 'cert.pem');
   final keyPath = p.join(dir.path, 'key.pem');
-  final res = Process.runSync('openssl', [
+  // Git for Windows includes OpenSSL outside the default PATH.
+  var openssl = 'openssl';
+  if (Platform.isWindows) {
+    final git = Process.runSync('where.exe', ['git.exe']);
+    for (final exe in git.stdout.toString().split('\n')) {
+      if (exe.trim().isEmpty) continue;
+      final bundled = p.join(File(exe.trim()).parent.parent.path, 'usr', 'bin', 'openssl.exe');
+      if (File(bundled).existsSync()) {
+        openssl = bundled;
+        break;
+      }
+    }
+  }
+  final res = Process.runSync(openssl, [
     'req',
     '-x509',
     '-newkey',
@@ -248,12 +264,16 @@ void main() {
     });
   });
 
-  test('EtagCache: a cache file writable by others is not used', () async {
+  test('EtagCache: an unsafe cache file is not used', () async {
     final cache = EtagCache(p.join(tmp.path, 'cache2'));
     cache.write('https://api.example/x', '"e"', 'body');
     expect(cache.read('https://api.example/x')?.body, 'body');
     final file = Directory(p.join(tmp.path, 'cache2')).listSync().whereType<File>().single;
-    Process.runSync('chmod', ['0666', file.path]);
+    if (Platform.isWindows) {
+      createHardLink(file.path, p.join(tmp.path, 'alias'));
+    } else {
+      Process.runSync('chmod', ['0666', file.path]);
+    }
     expect(cache.read('https://api.example/x'), isNull);
   });
 
@@ -272,7 +292,7 @@ void main() {
     expect(b.body, a.body);
     expect(b.next, 'https://api.example/p2');
     expect(f.etags, [null, '"e1"']);
-    expect(FileStat.statSync(cacheDir).mode & 0x1ff, 0x1c0);
+    expectPrivateDirectory(cacheDir);
   });
 
   test('Gate never exceeds limit even when newcomers arrive during waiter wakeup handoff', () async {

@@ -312,7 +312,7 @@ void main() {
       expect(received, ['j/clients', 'j/clients', 'j/monitors']);
       expect(fallbackCalls, hasLength(1));
       expect(fallbackCalls.single.first, 'eval');
-    });
+    }, skip: Platform.isWindows ? 'Hyprland requires a Unix runtime directory' : false);
 
     test('falls back to hyprctl when IPC socket is missing, invalid, or signature is unsafe', () async {
       final tmp = Directory.systemTemp.createTempSync('kit-hypr-fb-');

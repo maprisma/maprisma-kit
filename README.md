@@ -252,6 +252,14 @@ python3 -m unittest discover -s tools -p 'test_*.py'
 
 Run tests without a display (`unset DISPLAY WAYLAND_DISPLAY`).
 
+On Windows use Flutter's bundled Dart, a user-private temporary folder on NTFS,
+and a checkout with symlink support. The tests compile disposable Dart helpers
+for voice and child processes. They use Windows PowerShell to check ACL inheritance,
+`fsutil` for temporary hard links and OpenSSL for loopback HTTPS. Git for Windows
+can supply OpenSSL without a PATH change. Windows runs the shared assertions and
+reports explicit skips for Linux installation, desktop, CLI isolation and POSIX
+permission or FIFO checks. Run those checks on Linux before integration.
+
 ## License
 
 MIT — see [LICENSE](LICENSE).

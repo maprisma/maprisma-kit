@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:maprisma_core_kit/errors.dart';
+import 'package:maprisma_core_kit/files.dart';
 import 'package:maprisma_core_kit/net.dart';
 import 'package:test/test.dart';
 
@@ -18,7 +19,7 @@ final class _ServiceError extends StateError implements MaprismaErrorLike {
 void main() {
   group('describeError', () {
     test('file errors by errno, path shortened to ~', () {
-      final home = Platform.environment['HOME']!;
+      final home = userHome();
       expect(
         describeError(FileSystemException('open', '$home/x.json', const OSError('No such file or directory', 2))),
         'Not found: ~/x.json',

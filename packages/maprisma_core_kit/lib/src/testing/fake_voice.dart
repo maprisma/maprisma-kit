@@ -22,6 +22,20 @@ final class FakeVoice {
     final fake = FakeVoice._(dir);
     fake.status(ready: ready, enabled: enabled);
     fake.result(finalText, typed: typed);
+    if (Platform.isWindows) {
+      try {
+        await _installWindowsVoice(bin);
+        VoiceInput.environment = {
+          'USERPROFILE': '${dir.path}/home',
+          'HOME': '${dir.path}/home',
+          'PATH': bin.path,
+        };
+        return fake;
+      } catch (_) {
+        await dir.delete(recursive: true);
+        rethrow;
+      }
+    }
     final d = dir.path;
     final script = File('${bin.path}/maprisma-voice');
     script.writeAsStringSync('''#!/bin/sh
@@ -99,6 +113,11 @@ exit 1
   }
 
   static bool running(int pid) {
+    if (Platform.isWindows) {
+      final result = Process.runSync('tasklist.exe', ['/fi', 'PID eq $pid', '/fo', 'csv', '/nh']);
+      if (result.exitCode != 0) throw StateError('tasklist failed: ${result.stderr}');
+      return result.stdout.toString().contains('","$pid","');
+    }
     final f = File('/proc/$pid/stat');
     if (!f.existsSync()) return false;
     try {
@@ -128,3 +147,70 @@ exit 1
     await dir.delete(recursive: true);
   }
 }
+
+// Use an actual executable so status timeout and cancellation target the
+// helper itself. Keep compiled bytes only for this test isolate.
+Future<List<int>>? _compiledVoice;
+
+Future<void> _installWindowsVoice(Directory bin) async {
+  Future<List<int>> compile() async {
+    final source = File('${bin.path}/voice.dart')..writeAsStringSync(_windowsVoice);
+    final target = File('${bin.path}/voice.exe');
+    final flutter = Platform.environment['FLUTTER_ROOT'];
+    final dart = flutter == null ? Platform.resolvedExecutable : '$flutter/bin/cache/dart-sdk/bin/dart.exe';
+    final result = await Process.run(dart, ['compile', 'exe', source.path, '-o', target.path]);
+    if (result.exitCode != 0) throw StateError('Cannot build fake voice: ${result.stderr}');
+    return target.readAsBytesSync();
+  }
+
+  final bytes = await (_compiledVoice ??= compile());
+  File('${bin.path}/maprisma-voice.exe').writeAsBytesSync(bytes);
+}
+
+const _windowsVoice = r'''
+import 'dart:convert';
+import 'dart:io';
+
+void main(List<String> args) {
+  final dir = File(Platform.resolvedExecutable).parent.parent;
+  File file(String name) => File('${dir.path}/$name');
+  void log(String name, String value) => file(name).writeAsStringSync('$value\n', mode: FileMode.append);
+  void hang(String name) {
+    file('$name.pid').writeAsStringSync('$pid');
+    sleep(const Duration(seconds: 30));
+    exit(1);
+  }
+  log('args.log', args.join(' '));
+  if (args.first == 'status') {
+    if (file('hang-status').existsSync()) hang('status');
+    stdout.write(file('status.json').readAsStringSync());
+    return;
+  }
+  if (args.first != 'dictate') exit(2);
+  if (file('fail').existsSync()) {
+    print('{"event":"error","code":"start","message":"No model"}');
+    stderr.writeln('Could not start: No model');
+    exitCode = 1;
+    return;
+  }
+  print('{"event":"started","session":"s1"}');
+  print('not json');
+  print('{"event":"state","state":"listening"}');
+  print('{"event":"level","rms":0.4}');
+  print('{"event":"partial","text":"hello"}');
+  if (file('deaf').existsSync()) hang('dictate');
+  final line = stdin.readLineSync();
+  log('stdin.log', line ?? 'EOF');
+  if (line == null || line == 'cancel') {
+    print('{"event":"state","state":"cancelled"}');
+    print('{"event":"closed","reason":"cancelled"}');
+    exitCode = 1;
+    return;
+  }
+  print('{"event":"state","state":"transcribing"}');
+  print(jsonEncode({'event':'final','text':file('final.txt').readAsStringSync(),
+    'typed':file('typed').readAsStringSync() == 'true','engine':'whisper'}));
+  print('{"event":"state","state":"done"}');
+  print('{"event":"closed","reason":"finished"}');
+}
+''';

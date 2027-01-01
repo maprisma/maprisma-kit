@@ -7,6 +7,8 @@ import 'package:maprisma_core_kit/net.dart';
 import 'package:maprisma_core_kit/testing.dart';
 import 'package:test/test.dart';
 
+import 'private_expectations.dart';
+
 void main() {
   test('FakeFetcher: routes, functions, errors, fallback, records requests', () async {
     final fetcher = FakeFetcher({'https://a/1': Reply(200, 'one')})
@@ -50,7 +52,7 @@ void main() {
 
   test('TempHome: private, XDG folders, environment, dispose', () {
     final home = TempHome(extra: {'XDG_CURRENT_DESKTOP': 'KDE'});
-    expect(home.dir.statSync().mode & 0x1ff, 0x1c0);
+    expectPrivateDirectory(home.dir.path);
     expect(home.environment['HOME'], home.path);
     expect(xdgConfigHome(home.environment), home.config);
     expect(xdgStateHome(home.environment), home.state);

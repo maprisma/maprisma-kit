@@ -5,20 +5,44 @@ import 'package:maprisma_core_kit/files.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import 'private_expectations.dart';
+
 void main() {
   late Directory tmp;
   setUp(() => tmp = Directory.systemTemp.createTempSync('kit-priv-'));
   tearDown(() => tmp.deleteSync(recursive: true));
 
-  int mode(String path) => FileStat.statSync(path).mode & 0x1ff;
-
   test('createPrivateTempDirectory creates 0700 directory atomically', () {
     final dir = createPrivateTempDirectory(prefix: 'kit-test-');
     addTearDown(() => dir.deleteSync(recursive: true));
     expect(dir.existsSync(), isTrue);
-    expect(mode(dir.path), 0x1c0);
+    expectPrivateDirectory(dir.path);
     expect(() => createPrivateTempDirectory(prefix: 'bad/prefix'), throwsArgumentError);
   });
+
+  if (Platform.isWindows) {
+    test('new and replaced files inherit the same ACL as a sibling in the temporary directory', () {
+      final path = p.join(tmp.path, 'data');
+      File(p.join(tmp.path, 'control')).writeAsStringSync('control');
+      writeNewPrivate(path, [1]);
+      void checkAcl() {
+        final result = Process.runSync('powershell.exe', [
+          '-NoProfile', '-NonInteractive', '-Command',
+          r'''
+          $ErrorActionPreference = 'Stop'
+          $acl = Get-Acl -LiteralPath (Join-Path $env:KIT_DIR data)
+          $control = Get-Acl -LiteralPath (Join-Path $env:KIT_DIR control)
+          if ($acl.AreAccessRulesProtected -or $acl.Access.Count -eq 0 -or
+              $acl.Sddl -ne $control.Sddl) { exit 1 }
+          ''',
+        ], environment: {'KIT_DIR': tmp.path});
+        expect(result.exitCode, 0, reason: result.stderr.toString());
+      }
+      checkAcl();
+      atomicPrivateWriteBytes(path, [2]);
+      checkAcl();
+    });
+  }
 
   test('readRegularNoFollow refuses symlinks, directories, and oversized files', () {
     final real = File(p.join(tmp.path, 'real.txt'))..writeAsStringSync('secret');
@@ -38,7 +62,7 @@ void main() {
     final path = p.join(tmp.path, 'secret.json');
     writeNewPrivate(path, utf8.encode('hello'));
     expect(File(path).readAsStringSync(), 'hello');
-    expect(mode(path), 0x180);
+    expectPrivateFile(path);
     expect(() => writeNewPrivate(path, utf8.encode('overwrite')), throwsA(isA<FileSystemException>()));
 
     final target = File(p.join(tmp.path, 'target'))..writeAsStringSync('keep');
@@ -64,16 +88,22 @@ void main() {
   test('atomicPrivateWrite creates 0700 parent and 0600 file, enforces requirePrivateFolder', () {
     final target = p.join(tmp.path, 'private', 'config.json');
     atomicPrivateWrite(target, '{"ok":true}', privateFolder: true);
-    expect(mode(p.dirname(target)), 0x1c0);
-    expect(mode(target), 0x180);
+    expectPrivateDirectory(p.dirname(target));
+    expectPrivateFile(target);
     expect(File(target).readAsStringSync(), '{"ok":true}');
 
     final openDir = Directory(p.join(tmp.path, 'open'))..createSync();
-    chmodPath(openDir.path, 0x1ed); // 0755
+    final unsafe = Platform.isWindows ? p.join(tmp.path, 'linked') : openDir.path;
+    if (Platform.isWindows) {
+      Link(unsafe).createSync(openDir.path);
+    } else {
+      chmodPath(openDir.path, 0x1ed);
+    }
     expect(
-      () => atomicPrivateWrite(p.join(openDir.path, 'x'), 'no', privateFolder: true),
+      () => atomicPrivateWrite(p.join(unsafe, 'x'), 'no', privateFolder: true),
       throwsA(isA<FileSystemException>()),
     );
+    expect(openDir.listSync(), isEmpty);
   });
 
   test('StagingFile writes, locks exclusively, publishes atomically, and cleans up exclusive temp on close', () {
@@ -92,7 +122,7 @@ void main() {
       s.close();
     }
     expect(File(finalPath).readAsStringSync(), 'abc');
-    if (!Platform.isWindows) expect(mode(finalPath), 0x180);
+    expectPrivateFile(finalPath);
     expect(File(stagingPath).existsSync(), isFalse);
 
     // Closing an unpublished exclusive StagingFile automatically unlinks it.
@@ -171,11 +201,11 @@ void main() {
     final dirPath = p.join(tmp.path, 'box');
     final box = PrivateFolder.open(dirPath);
     addTearDown(box.close);
-    expect(mode(dirPath), 0x1c0);
+    expectPrivateDirectory(dirPath);
     expect(box.taken('a.txt'), isFalse);
     box.writeNew('a.txt', utf8.encode('v1'));
     expect(box.taken('a.txt'), isTrue);
-    expect(mode(p.join(dirPath, 'a.txt')), 0x180);
+    expectPrivateFile(p.join(dirPath, 'a.txt'));
 
     // replace atomically updates the file and replaces a symlink without following it.
     box.replace('a.txt', utf8.encode('v2'));
@@ -211,7 +241,7 @@ void main() {
     final lock = p.join(tmp.path, 'settings.lock');
     final result = withFileLock(lock, () => 42);
     expect(result, 42);
-    if (!Platform.isWindows) expect(mode(lock), 0x180);
+    expectPrivateFile(lock);
 
     // Passing an async closure to synchronous withFileLock is rejected.
     expect(() => withFileLock(lock, () async => 1), throwsArgumentError);
@@ -241,14 +271,15 @@ void main() {
 
   test('executableByUser and whichCommand find executables on PATH and skip empty segments', () {
     final bin = Directory(p.join(tmp.path, 'bin'))..createSync();
-    final exe = File(p.join(bin.path, 'mytool'))..writeAsStringSync('#!/bin/sh\n');
+    final separator = Platform.isWindows ? ';' : ':';
+    final exe = File(p.join(bin.path, Platform.isWindows ? 'mytool.EXE' : 'mytool'))..writeAsStringSync('#!/bin/sh\n');
     chmodPath(exe.path, 0x1ed); // 0755
-    final data = File(p.join(bin.path, 'plain'))..writeAsStringSync('text');
+    final data = File(p.join(bin.path, Platform.isWindows ? 'plain.txt' : 'plain'))..writeAsStringSync('text');
     chmodPath(data.path, 0x1a4); // 0644
 
     expect(executableByUser(exe.path), isTrue);
-    expect(executableByUser(data.path), isFalse);
-    expect(whichCommand('mytool', {'PATH': '::${bin.path}:'}), exe.path);
+    if (!Platform.isWindows) expect(executableByUser(data.path), isFalse);
+    expect(whichCommand('mytool', {'PATH': '$separator$separator${bin.path}$separator'}), exe.path);
     expect(whichCommand('plain', {'PATH': bin.path}), isNull);
     expect(whichCommand('missing', {'PATH': bin.path}), isNull);
 
@@ -259,15 +290,20 @@ void main() {
     addTearDown(() {
       if (cwdExe.existsSync()) cwdExe.deleteSync();
     });
-    expect(whichCommand(p.basename(cwdExe.path), {'PATH': ':${bin.path}:'}), isNull);
+    expect(whichCommand(p.basename(cwdExe.path), {'PATH': '$separator${bin.path}$separator'}), isNull);
     expect(whichCommand(p.basename(cwdExe.path), {'PATH': ''}), isNull);
   });
 
   test('custom message formatter localizes private_files errors', () {
     final openDir = Directory(p.join(tmp.path, 'open755'))..createSync();
-    chmodPath(openDir.path, 0x1ed);
+    final unsafe = Platform.isWindows ? p.join(tmp.path, 'linked') : openDir.path;
+    if (Platform.isWindows) {
+      Link(unsafe).createSync(openDir.path);
+    } else {
+      chmodPath(openDir.path, 0x1ed);
+    }
     expect(
-      () => requirePrivateFolder(openDir.path, formatMessage: (tpl, _) => 'DE:$tpl'),
+      () => requirePrivateFolder(unsafe, formatMessage: (tpl, _) => 'DE:$tpl'),
       throwsA(isA<FileSystemException>().having((e) => e.message, 'message', startsWith('DE:'))),
     );
   });

@@ -139,9 +139,9 @@ final class _WindowsFile {
       final count = buffer.cast<Uint32>();
       final data = buffer.cast<Uint8>() + 4;
       for (var offset = 0; offset < bytes.length;) {
-        final length = min(65536, bytes.length - offset);
+        final length = _writeLength(path, offset, min(65536, bytes.length - offset));
         data.asTypedList(length).setRange(0, length, bytes, offset);
-        if (_writeFile(handle, data, length, count, nullptr) == 0 || count.value == 0) {
+        if (debugWriteReturnsZero || _writeFile(handle, data, length, count, nullptr) == 0 || count.value == 0) {
           throw FileSystemException('Cannot write file', path);
         }
         offset += count.value;

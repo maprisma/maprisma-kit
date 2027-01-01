@@ -125,7 +125,7 @@ void main() {
 
     test('default path from XDG_CONFIG_HOME (absolute only), null without a home', () {
       read('LLAMA_ARG_MODELS_DIR=/x\n');
-      expect(llamaModelsDir(env: {'HOME': home, 'XDG_CONFIG_HOME': tmp.path}), '/x');
+      expect(llamaModelsDir(env: {'HOME': home, if (Platform.isWindows) 'USERPROFILE': home, 'XDG_CONFIG_HOME': tmp.path}), '/x');
       expect(llamaModelsDir(env: {'HOME': tmp.path, 'XDG_CONFIG_HOME': 'rel'}), isNull); // $HOME/.config
       expect(llamaModelsDir(env: {'XDG_CONFIG_HOME': tmp.path}), isNull);
       expect(llamaModelsDir(env: {'HOME': '', 'XDG_CONFIG_HOME': tmp.path}), isNull);

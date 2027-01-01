@@ -397,14 +397,14 @@ void main() {
         ),
         isNot(InstallMode.appImage),
       );
-    });
+    }, skip: Platform.isWindows ? 'Linux AppImage installation and POSIX filesystem semantics' : false);
 
     test('relaunch loop guard records failed:not-applied and degrades to openReleasePage after 2 failures', () async {
       final appDir = Directory(p.join(tmp.path, 'Apps2'))..createSync();
-      Process.runSync('chmod', ['700', appDir.path]);
+      if (!Platform.isWindows) Process.runSync('chmod', ['700', appDir.path]);
       final appImage = File(p.join(appDir.path, 'Maprisma-Launcher-0.5.8-x86_64.AppImage'))
         ..writeAsBytesSync(utf8.encode('old'));
-      Process.runSync('chmod', ['755', appImage.path]);
+      if (!Platform.isWindows) Process.runSync('chmod', ['755', appImage.path]);
 
       final paths = UpdatePaths(
         configFile: p.join(tmp.path, 'config2', 'updates.json'),
@@ -684,7 +684,7 @@ void main() {
       final modeAfter = fileIdentity(appImage.path, noFollow: true)!.mode & 0x1ff;
       expect(modeAfter, 0x1c0);
       u3.dispose();
-    });
+    }, skip: Platform.isWindows ? 'Linux AppImage installation and POSIX filesystem semantics' : false);
 
     test('M1: malformed cache JSON (non-list assets/missing_libs/hits) safely returns null without TypeError', () async {
       final paths = UpdatePaths(configFile: p.join(tmp.path, 'm1/c.json'), cacheDir: p.join(tmp.path, 'm1/cache'));
@@ -790,7 +790,7 @@ void main() {
       expect(afterRestart?.lastAttempt?.result, 'failed:not-applied');
       expect(u2.current.action, UpdateAction.openReleasePage);
       u2.dispose();
-    });
+    }, skip: Platform.isWindows ? 'Linux AppImage installation and POSIX filesystem semantics' : false);
 
     test('M5+M6: sanitized child env strips old APPDIR entries for relaunch/openReleasePage/launchSettingsUpdate and relaunch returns false when nothing spawned', () async {
       final paths = UpdatePaths(configFile: p.join(tmp.path, 'm5/c.json'), cacheDir: p.join(tmp.path, 'm5/cache'));
@@ -975,7 +975,7 @@ void main() {
         ),
       );
       expect(tmpMountMode, InstallMode.appImage);
-    });
+    }, skip: Platform.isWindows ? 'Linux AppImage installation and POSIX filesystem semantics' : false);
 
     test('M9: concurrent skip() during checkNow is preserved when checkNow writes cache', () async {
       final paths = UpdatePaths(configFile: p.join(tmp.path, 'm9/c.json'), cacheDir: p.join(tmp.path, 'm9/cache'));
@@ -1054,7 +1054,7 @@ void main() {
       expect(seenCmd![0], '/usr/bin/ldd');
       expect(seenCmd![1], isNot('/proc/self/exe'));
       expect(seenCmd![1].startsWith('/'), isTrue);
-    });
+    }, skip: Platform.isWindows ? 'Linux AppImage installation and POSIX filesystem semantics' : false);
 
     test('atomicSwapAppImage runs post-write fsync + multi-chunk SHA-256 readback off the calling isolate', () async {
       final appDir = Directory(p.join(tmp.path, 'AppsOffIsolate'))..createSync();
@@ -1095,7 +1095,7 @@ void main() {
       expect(eventLoopTickedDuringVerify, isTrue);
       expect(appImage.readAsBytesSync(), payload);
       expect(fileIdentity(appImage.path, noFollow: true)!.mode & 0x1ff, 0x1ed);
-    });
+    }, skip: Platform.isWindows ? 'Linux AppImage installation and POSIX filesystem semantics' : false);
 
     test('platform asset filtering ignores cross-OS releases from feed and cache', () async {
       ReleaseAsset mkAsset(String name, {String version = '0.6.0'}) => ReleaseAsset(

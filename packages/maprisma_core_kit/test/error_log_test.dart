@@ -7,6 +7,7 @@ import 'package:maprisma_core_kit/testing.dart';
 import 'package:test/test.dart';
 
 import 'hard_link.dart';
+import 'private_expectations.dart';
 
 /// An error whose text writes to the log again (an error while logging).
 final class _Nested {
@@ -34,7 +35,7 @@ void main() {
       folder.append('log', const []);
       final file = File('${home.path}/f/log');
       expect(file.readAsStringSync(), 'one\ntwo\n');
-      expect(file.statSync().mode & 0x1ff, 0x180);
+      expectPrivateFile(file.path);
     });
 
     test('append removes group/other bits of an own file', () {
@@ -44,7 +45,7 @@ void main() {
       chmodPath(file.path, 0x1a4); // 0644
       folder.append('log', utf8.encode('b'));
       expect(file.readAsStringSync(), 'ab');
-      expect(file.statSync().mode & 0x1ff, 0x180);
+      expectPrivateFile(file.path);
     });
 
     test('append refuses a symlink, a second hard link, a FIFO (without blocking) and bad names', () {
@@ -106,8 +107,8 @@ void main() {
         '  #0 main (file:///a.dart:1:1)\n'
         '  #1 run (file:///b.dart:2:2)\n\n',
       );
-      expect(Directory('${home.state}/app').statSync().mode & 0x1ff, 0x1c0);
-      expect(File('${home.state}/app/errors.log').statSync().mode & 0x1ff, 0x180);
+      expectPrivateDirectory('${home.state}/app');
+      expectPrivateFile('${home.state}/app/errors.log');
       expect(log.write(StateError('second'), null), isTrue);
       expect(File('${home.state}/app/errors.log').readAsStringSync(), endsWith('StateError: Bad state: second\n\n'));
     });
@@ -116,7 +117,7 @@ void main() {
       final dir = Directory('${home.state}/app')..createSync(recursive: true);
       chmodPath(dir.path, 0x1ed);
       expect(ErrorLog(dir.path).write('x', null), isTrue);
-      expect(dir.statSync().mode & 0x1ff, 0x1c0);
+      expectPrivateDirectory(dir.path);
     });
 
     test('rotation: over maxBytes the log becomes errors.log.1 (replacing an older one)', () {
@@ -138,7 +139,7 @@ void main() {
         expect(n, lessThan(40));
       }
       expect(old.readAsStringSync(), isNot(contains('entry 0 ')));
-      expect(old.statSync().mode & 0x1ff, 0x180);
+      expectPrivateFile(old.path);
     });
 
     test('a huge entry is cut at maxEntryBytes', () {
@@ -201,13 +202,13 @@ void main() {
       expect(log.write('new', null), isTrue);
       final old = File('${dir.path}/errors.log.1');
       expect(old.readAsStringSync(), 'old ' * 100);
-      expect(old.statSync().mode & 0x1ff, 0x180);
-      expect(file.statSync().mode & 0x1ff, 0x180);
+      expectPrivateFile(old.path);
+      expectPrivateFile(file.path);
       expect(file.readAsStringSync(), contains('new'));
       // a loose file that is not rotated is tightened too
       chmodPath(file.path, 0x1b6); // 0666
       expect(log.write('more', null), isTrue);
-      expect(file.statSync().mode & 0x1ff, 0x180);
+      expectPrivateFile(file.path);
     });
 
     test('never through a symlink; a failure gives false and throws nothing', () {

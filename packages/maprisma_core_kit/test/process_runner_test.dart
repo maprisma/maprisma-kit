@@ -7,12 +7,15 @@ import 'package:maprisma_core_kit/testing.dart';
 import 'package:maprisma_core_kit/update.dart';
 import 'package:test/test.dart';
 
+import 'process_fixture.dart';
+
 void main() {
+  setUpProcessFixture();
   group('BoundedProcessRunner', () {
     const runner = BoundedProcessRunner();
 
     test('exit code, stdout and stderr kept apart', () async {
-      final out = await runner.run(['sh', '-c', 'echo out; echo err >&2; exit 3']);
+      final out = await runner.run(Platform.isWindows ? child('streams') : ['sh', '-c', 'echo out; echo err >&2; exit 3']);
       expect(out.exitCode, 3);
       expect(out.stdout, 'out\n');
       expect(out.stderr, 'err\n');
@@ -20,16 +23,16 @@ void main() {
       expect(out.timedOut, isFalse);
       expect(out.truncated, isFalse);
       expect(out.startError, isNull);
-      final good = await runner.run(['sh', '-c', 'printf hi']);
+      final good = await runner.run(Platform.isWindows ? child('print', 'hi') : ['sh', '-c', 'printf hi']);
       expect(good.ok, isTrue);
       expect(good.stdout, 'hi');
     });
 
     test('stdin is written and closed; without it stdin is closed at once', () async {
-      final fed = await runner.run(['cat'], stdin: 'hello\nworld', timeout: const Duration(seconds: 5));
+      final fed = await runner.run(Platform.isWindows ? child('cat') : ['cat'], stdin: 'hello\nworld', timeout: const Duration(seconds: 5));
       expect(fed.exitCode, 0);
       expect(fed.stdout, 'hello\nworld');
-      final empty = await runner.run(['cat'], timeout: const Duration(seconds: 5));
+      final empty = await runner.run(Platform.isWindows ? child('cat') : ['cat'], timeout: const Duration(seconds: 5));
       expect(empty.exitCode, 0);
       expect(empty.timedOut, isFalse);
       expect(empty.stdout, '');
@@ -37,7 +40,7 @@ void main() {
 
     test('a program that never reads a big stdin does not block the run', () async {
       final out = await runner.run(
-        ['sh', '-c', 'exit 0'],
+        Platform.isWindows ? child('exit') : ['sh', '-c', 'exit 0'],
         stdin: 'x' * (4 * 1024 * 1024),
         timeout: const Duration(seconds: 5),
       );
@@ -50,7 +53,7 @@ void main() {
       addTearDown(() => dir.delete(recursive: true));
       final clock = Stopwatch()..start();
       final out = await runner.run(
-        ['sh', '-c', 'echo \$\$ > "\$1"; exec sleep 30', 'sh', '${dir.path}/pid'],
+        Platform.isWindows ? child('sleep', '${dir.path}/pid') : ['sh', '-c', 'echo \$\$ > "\$1"; exec sleep 30', 'sh', '${dir.path}/pid'],
         timeout: const Duration(milliseconds: 400),
       );
       expect(clock.elapsed, lessThan(const Duration(seconds: 5)));
@@ -58,7 +61,7 @@ void main() {
       expect(out.timedOut, isTrue);
       expect(out.ok, isFalse);
       final pid = int.parse(File('${dir.path}/pid').readAsStringSync().trim());
-      addTearDown(() => Process.killPid(pid, ProcessSignal.sigkill));
+      if (!Platform.isWindows) addTearDown(() => Process.killPid(pid, ProcessSignal.sigkill));
       var gone = false;
       for (var i = 0; i < 40 && !gone; i++) {
         gone = !FakeVoice.running(pid);
@@ -72,7 +75,7 @@ void main() {
       addTearDown(() => dir.delete(recursive: true));
       final clock = Stopwatch()..start();
       final out = await runner.run(
-        ['sh', '-c', 'sleep 30 & echo \$! > "\$1"; yes', 'sh', '${dir.path}/pid'],
+        Platform.isWindows ? child('inherit', '${dir.path}/pid', 'overflow') : ['sh', '-c', 'sleep 30 & echo \$! > "\$1"; yes', 'sh', '${dir.path}/pid'],
         timeout: const Duration(milliseconds: 200),
         maxBytes: 100,
       );
@@ -88,7 +91,7 @@ void main() {
     });
 
     test('stdout over maxBytes: killed, truncated, text up to the limit kept', () async {
-      final out = await runner.run(['sh', '-c', 'yes abcdefgh'], maxBytes: 1000, timeout: const Duration(seconds: 5));
+      final out = await runner.run(Platform.isWindows ? child('overflow', 'stdout') : ['sh', '-c', 'yes abcdefgh'], maxBytes: 1000, timeout: const Duration(seconds: 5));
       expect(out.truncated, isTrue);
       expect(out.exitCode, isNull);
       expect(out.timedOut, isFalse);
@@ -99,7 +102,7 @@ void main() {
     test('stdout and stderr are bounded separately', () async {
       // 600 bytes on each stream: within a 1000-byte limit per stream (1200 together)
       final out = await runner.run(
-        ['sh', '-c', r'head -c 600 /dev/zero | tr "\0" a; head -c 600 /dev/zero | tr "\0" b >&2'],
+        Platform.isWindows ? child('dual') : ['sh', '-c', r'head -c 600 /dev/zero | tr "\0" a; head -c 600 /dev/zero | tr "\0" b >&2'],
         maxBytes: 1000,
         timeout: const Duration(seconds: 5),
       );
@@ -107,7 +110,7 @@ void main() {
       expect(out.exitCode, 0);
       expect(out.stdout.length, 600);
       expect(out.stderr.length, 600);
-      final noisy = await runner.run(['sh', '-c', 'yes err >&2'], maxBytes: 100, timeout: const Duration(seconds: 5));
+      final noisy = await runner.run(Platform.isWindows ? child('overflow', 'stderr') : ['sh', '-c', 'yes err >&2'], maxBytes: 100, timeout: const Duration(seconds: 5));
       expect(noisy.truncated, isTrue);
       expect(noisy.stderr.length, 100);
       expect(noisy.stdout, '');
@@ -122,10 +125,10 @@ void main() {
     });
 
     test('environment: overlay by default, only the given one without the parent', () async {
-      final overlay = await runner.run(['sh', '-c', r'printf "%s|%s" "$KIT_X" "$HOME"'], environment: {'KIT_X': '1'});
-      expect(overlay.stdout, '1|${Platform.environment['HOME']}');
+      final overlay = await runner.run(Platform.isWindows ? child('env', 'KIT_X', 'USERPROFILE') : ['sh', '-c', r'printf "%s|%s" "$KIT_X" "$HOME"'], environment: {'KIT_X': '1'});
+      expect(overlay.stdout, '1|${Platform.environment[Platform.isWindows ? 'USERPROFILE' : 'HOME']}');
       final alone = await runner.run(
-        ['/bin/sh', '-c', r'printf "%s|%s" "$KIT_X" "$HOME"'],
+        Platform.isWindows ? child('env', 'KIT_X', 'USERPROFILE') : ['/bin/sh', '-c', r'printf "%s|%s" "$KIT_X" "$HOME"'],
         environment: {'KIT_X': '2'},
         includeParentEnvironment: false,
       );
@@ -134,16 +137,24 @@ void main() {
 
     test('defaults: defaultTimeout and defaultMaxBytes', () async {
       const small = BoundedProcessRunner(defaultTimeout: Duration(milliseconds: 300), defaultMaxBytes: 10);
-      expect((await small.run(['sleep', '5'])).timedOut, isTrue);
-      expect((await small.run(['sh', '-c', 'echo 0123456789abc'])).truncated, isTrue);
+      expect((await small.run(Platform.isWindows ? child('sleep') : ['sleep', '5'])).timedOut, isTrue);
+      expect((await small.run(Platform.isWindows ? child('print', '0123456789abc') : ['sh', '-c', 'echo 0123456789abc'])).truncated, isTrue);
     });
 
     test('a child keeping the pipes open does not hang the run past the deadline', () async {
+      final dir = Directory.systemTemp.createTempSync('kit-pipes-');
+      addTearDown(() => dir.deleteSync(recursive: true));
+      final pidFile = File('${dir.path}/pid');
       final clock = Stopwatch()..start();
-      final out = await runner.run(['sh', '-c', 'sleep 30 & echo hi'], timeout: const Duration(milliseconds: 800));
+      final out = await runner.run(Platform.isWindows ? child('inherit', pidFile.path) : ['sh', '-c', 'sleep 30 & echo hi'], timeout: const Duration(milliseconds: 800));
       expect(clock.elapsed, lessThan(const Duration(seconds: 5)));
       expect(out.exitCode, 0);
       expect(out.stdout, 'hi\n');
+      if (Platform.isWindows) {
+        final childPid = int.parse(pidFile.readAsStringSync());
+        expect(FakeVoice.running(childPid), isTrue);
+        Process.killPid(childPid, ProcessSignal.sigkill);
+      }
     });
   });
 

@@ -18,10 +18,10 @@ void main() {
       expect(portIsTrusted(8080, lister: (_) => const [(2, 1000), (10, 2000)], uid: 1000), isFalse);
     });
 
-    test('real Linux netlinkListeners finds a live loopback ServerSocket owned by us', () async {
+    test('loopback port is reachable but trusted only with Linux ownership evidence', () async {
       final server = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
       addTearDown(server.close);
-      expect(portIsTrusted(server.port), isTrue);
+      expect(portIsTrusted(server.port), Platform.isWindows ? isFalse : isTrue);
       expect(await portOpen(localHost, server.port), isTrue);
     });
   });
@@ -157,7 +157,11 @@ providers:
         (idPrefix: 'ollama', label: 'Ollama', port: ollamaSrv.port, listPath: '/api/tags', chatPath: '/api/chat', isOllama: true),
         (idPrefix: 'llama', label: 'llama.cpp', port: llamaSrv.port, listPath: '/v1/models', chatPath: '/v1/chat/completions', isOllama: false),
       ];
-      final discovered = await discoverDirectLocalModels(servers: servers, filterOllamaCloud: true);
+      final discovered = await discoverDirectLocalModels(
+        servers: servers,
+        filterOllamaCloud: true,
+        trustPort: Platform.isWindows ? (port) => port == llamaSrv.port || port == ollamaSrv.port : null,
+      );
       expect(discovered.map((e) => e['id']).toList(), ['llama:qwen3-8b', 'ollama:llama3.2:latest', 'ollama:glm-4.6:cloud']);
       expect(discovered[2]['signed_in'], isFalse);
     });
@@ -241,7 +245,13 @@ providers:
         (idPrefix: 'llama', label: 'llama.cpp', port: server.port, listPath: '/v1/models', chatPath: '/v1/chat/completions', isOllama: false),
         (idPrefix: 'ollama', label: 'Ollama', port: server.port, listPath: '/api/tags', chatPath: '/api/chat', isOllama: true),
       ];
-      final runner = AskRunner(home: '/', environment: const {}, localServers: servers, rejectOllamaCloud: true);
+      final runner = AskRunner(
+        home: '/',
+        environment: const {},
+        localServers: servers,
+        rejectOllamaCloud: true,
+        trustPort: Platform.isWindows ? (port) => port == server.port : null,
+      );
 
       expect(await runner.run('llama:qwen3', 'hi'), 'reply:qwen3');
       expect(await runner.run('ollama:local-qwen', 'hi'), 'ollama:local-qwen');
@@ -288,6 +298,22 @@ providers:
       expect(received, isEmpty);
     });
 
+    test('CLI runner refuses missing isolation tools and honors cancellation before launch', () async {
+      final home = TempHome();
+      addTearDown(home.dispose);
+      final runner = AskRunner(home: home.path, environment: {'HOME': home.path, 'PATH': ''});
+      await expectLater(
+        runner.run('claude', 'ignored'),
+        throwsA(isA<AskError>().having((e) => e.message, 'message', contains('setsid'))),
+      );
+      final session = runner.begin();
+      runner.cancel();
+      expect(session.cancelled, isTrue);
+      await expectLater(runner.run('claude', 'ignored', session: session), throwsA(isA<AskError>()));
+      runner.end(session);
+      expect(runner.busy, isFalse);
+    });
+
     test('AskRunner kills leftover group children on exit and enforces deadline on detached stdout', () async {
       final home = TempHome();
       addTearDown(home.dispose);
@@ -320,7 +346,7 @@ providers:
       );
       final detachedPid = int.tryParse(File(p.join(home.path, 'detached')).readAsStringSync().trim());
       if (detachedPid != null) Process.killPid(detachedPid, ProcessSignal.sigkill);
-    });
+    }, skip: Platform.isWindows ? 'Linux process groups, setsid and /proc' : false);
 
     test('AskRunner runs a fake CLI helper on PATH and honors AskSession cancel', () async {
       final home = TempHome();
@@ -348,7 +374,7 @@ providers:
       await expectLater(runner.run('claude', 'ignored', session: session), throwsA(isA<AskError>()));
       runner.end(session);
       expect(runner.busy, isFalse);
-    });
+    }, skip: Platform.isWindows ? 'CLI jail requires util-linux setsid and prlimit' : false);
 
     test('FakeAskRunner records calls and supports session cancel', () async {
       final fake = FakeAskRunner(onRun: (c) async => 'ok:${c.helperId}:${c.prompt}');

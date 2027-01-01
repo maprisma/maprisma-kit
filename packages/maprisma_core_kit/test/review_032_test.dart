@@ -9,8 +9,10 @@ import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
 import 'hard_link.dart';
+import 'process_fixture.dart';
 
 void main() {
+  setUpProcessFixture();
   late Directory tmp;
   setUp(() => tmp = Directory.systemTemp.createTempSync('kit-032-'));
   tearDown(() => tmp.deleteSync(recursive: true));
@@ -54,7 +56,7 @@ void main() {
       Process.runSync('chmod', ['0777', dir.path]);
       await expectLater(writeWindowsSetting('style', 'glassy', env), throwsA(isA<FileSystemException>()));
       expect(File(windowsFilePath(env)).existsSync(), isFalse);
-    });
+    }, skip: Platform.isWindows ? 'POSIX directory permissions' : false);
 
     test('a hard-linked or group-writable windows.json is not read, and replaced on write', () async {
       await writeWindowsSetting('style', 'glassy', env);
@@ -81,7 +83,7 @@ void main() {
     expect(Process.runSync('mkfifo', ['${config.path}/kwinrc']).exitCode, 0);
     final env = {'XDG_CURRENT_DESKTOP': 'KDE', 'XDG_CONFIG_HOME': config.path, 'XDG_DATA_HOME': '${tmp.path}/data'};
     expect(tiledByMaprismaTiling('com.maprisma.Chords', environment: env, systemData: '${tmp.path}/none'), isFalse);
-  });
+  }, skip: Platform.isWindows ? 'POSIX FIFO' : false);
 
   test('COSMIC rounding: an endless radius falls back, a huge one is clamped', () {
     LookPaths paths() => LookPaths(
@@ -134,7 +136,11 @@ void main() {
     File(file).writeAsStringSync('{"other": 1}');
     expect(readSharedHelperStrict(file), sharedHelperAuto);
     File(file).writeAsStringSync('{"helper": "codex"}');
-    Process.runSync('chmod', ['0666', file]);
+    if (Platform.isWindows) {
+      createHardLink(file, p.join(tmp.path, 'alias'));
+    } else {
+      Process.runSync('chmod', ['0666', file]);
+    }
     expect(readSharedHelperStrict(file), isNull);
   });
 
@@ -160,13 +166,13 @@ void main() {
 
   test('readBoundedText: one deadline for the whole run', () async {
     final clock = Stopwatch()..start();
-    expect(await readBoundedText(['/bin/sh', '-c', 'sleep 3'], timeout: const Duration(milliseconds: 300)), isNull);
+    expect(await readBoundedText(Platform.isWindows ? child('sleep') : ['/bin/sh', '-c', 'sleep 3'], timeout: const Duration(milliseconds: 300)), isNull);
     expect(clock.elapsed, lessThan(const Duration(seconds: 2)));
   });
 
   test('runBounded: a throwing stopWhen stops nothing and raises nothing', () async {
     final (code, text) = await runBounded(
-      ['/bin/sh', '-c', 'sleep 0.7; echo done'],
+      Platform.isWindows ? child('delayed') : ['/bin/sh', '-c', 'sleep 0.7; echo done'],
       timeout: const Duration(seconds: 5),
       stopWhen: () async => throw StateError('check failed'),
     );

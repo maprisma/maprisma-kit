@@ -158,7 +158,7 @@ void main() {
       expect(mode(dir.path), 0x1c0);
       expect(mode(file), 0x180);
       expect(readSharedHelper(file), 'codex');
-    });
+    }, skip: Platform.isWindows ? 'POSIX group permissions and directory search bits' : false);
 
     test('a symlinked folder is refused', () {
       final real = Directory(p.join(tmp.path, 'elsewhere'))..createSync();
@@ -201,8 +201,12 @@ void main() {
       final file = settings();
       final dir = File(file).parent..createSync(recursive: true);
       File(file).writeAsStringSync('{"helper":"claude"}');
-      Process.runSync('chmod', ['0000', dir.path]);
-      addTearDown(() => Process.runSync('chmod', ['0700', dir.path]));
+      if (Platform.isWindows) {
+        createHardLink(file, p.join(tmp.path, 'alias'));
+      } else {
+        Process.runSync('chmod', ['0000', dir.path]);
+        addTearDown(() => Process.runSync('chmod', ['0700', dir.path]));
+      }
       expect(readSharedObject(file), isNull);
       // a missing folder is still a missing file
       expect(readSharedObject(p.join(tmp.path, 'nothing', 'settings.json')), <String, dynamic>{});
@@ -219,7 +223,7 @@ void main() {
       File(file).deleteSync();
       Process.runSync('chmod', ['0100', dir.path]); // searchable, not listable: the file is missing
       expect(readSharedObject(file), <String, dynamic>{});
-    });
+    }, skip: Platform.isWindows ? 'POSIX group permissions and directory search bits' : false);
 
     test('round 2: a group- or world-writable settings.json is not trusted', () {
       final file = settings();
@@ -231,7 +235,7 @@ void main() {
       expect(() => writeSharedHelper(file, 'codex'), throwsA(isA<FileSystemException>()));
       Process.runSync('chmod', ['0600', file]);
       expect(readSharedHelper(file), 'claude');
-    });
+    }, skip: Platform.isWindows ? 'POSIX group permissions and directory search bits' : false);
 
     test('round 2: an infinite number is unreadable, never a JsonUnsupportedObjectError', () {
       final file = settings();
@@ -260,23 +264,27 @@ void main() {
 
     test('round 3: a symlinked folder is refused also behind a trailing or doubled slash', () {
       final real = Directory(p.join(tmp.path, 'elsewhere'))..createSync();
-      Process.runSync('chmod', ['0755', real.path]);
+      if (!Platform.isWindows) Process.runSync('chmod', ['0755', real.path]);
       final sym = p.join(tmp.path, 'sym');
       Link(sym).createSync(real.path);
       expect(() => writeSharedHelper('$sym//settings.json', 'codex'), throwsA(isA<FileSystemException>()));
       expect(() => PrivateFolder.open('$sym/'), throwsA(isA<FileSystemException>()));
+      if (Platform.isWindows) {
+        expect(() => makePrivateFolder('$sym\\\\'), throwsA(isA<FileSystemException>()));
+        expect(() => requirePrivateFolder('$sym\\\\.\\\\'), throwsA(isA<FileSystemException>()));
+      }
       expect(() => makePrivateFolder('$sym///'), throwsA(isA<FileSystemException>()));
       expect(() => PrivateFolder.open('$sym/.'), throwsA(isA<FileSystemException>()));
       expect(() => PrivateFolder.open('$sym/./'), throwsA(isA<FileSystemException>()));
       expect(() => writeSharedHelper('$sym/./settings.json', 'codex'), throwsA(isA<FileSystemException>()));
       final private = Directory(p.join(tmp.path, 'private'))..createSync();
-      Process.runSync('chmod', ['0700', private.path]);
+      if (!Platform.isWindows) Process.runSync('chmod', ['0700', private.path]);
       final sym2 = p.join(tmp.path, 'sym2');
       Link(sym2).createSync(private.path);
       requirePrivateFolder(private.path);
       expect(() => requirePrivateFolder('$sym2/'), throwsA(isA<FileSystemException>()));
       expect(real.listSync(), isEmpty);
-      expect(FileStat.statSync(real.path).mode & 0x1ff, 0x1ed, reason: 'the target keeps 0755');
+      if (!Platform.isWindows) expect(FileStat.statSync(real.path).mode & 0x1ff, 0x1ed, reason: 'the target keeps 0755');
     });
 
     test('round 3: a FIFO or hard-linked lock file is refused without waiting', () {

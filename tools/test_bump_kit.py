@@ -296,12 +296,13 @@ class ConsumersCommandTest(unittest.TestCase):
         crlf = self.root / "app-a/flutter_app/pubspec.yaml"
         crlf.write_bytes(APP.replace("\n", "\r\n").encode())
         os.chmod(crlf, 0o640)
+        original_mode = crlf.stat().st_mode & 0o777
         code, out, _ = self.kit_run("consumers", "0.5.0", str(self.root), "--write")
         self.assertEqual(code, 0)
         self.assertIn("Updated", out)
         data = crlf.read_bytes().decode()
         self.assertIn(entry("maprisma_ui", "^0.5.0").replace("\n", "\r\n"), data)
-        self.assertEqual(os.stat(crlf).st_mode & 0o777, 0o640)
+        self.assertEqual(crlf.stat().st_mode & 0o777, original_mode)
         self.assertEqual(list(crlf.parent.glob(".pubspec.yaml.*")), [])
         self.assertIn(entry("maprisma_ui", "^0.5.0"), (self.root / "maprisma/flutter_app/pubspec.yaml").read_text())
         self.assertIn("sdk: ^3.9.0", (self.root / "app-a/packages/demo_core/pubspec.yaml").read_text())
@@ -323,7 +324,7 @@ class ConsumersCommandTest(unittest.TestCase):
         (link / "pubspec.yaml").symlink_to(target)
         code, out, _ = self.kit_run("consumers", "0.5.0", str(self.root), str(target), str(link / "pubspec.yaml"))
         self.assertEqual(code, 0)
-        self.assertEqual(out.count("maprisma/flutter_app/pubspec.yaml"), 1)
+        self.assertEqual(out.count(str(target.resolve())), 1)
         self.assertIn("3 file(s) would change", out)
         self.kit_run("consumers", "0.5.0", str(link), "--write")
         self.assertTrue((link / "pubspec.yaml").is_symlink())

@@ -520,10 +520,11 @@ bool ownFolder(String path) {
   return s != null && s.uid == fileOwnerUid && s.mode & 0xf000 == 0x4000 && s.mode & 0x12 == 0;
 }
 
-/// Verifies [path] is a real (non-symlink) directory owned by this account with exact mode `0700`.
+/// Requires a real directory, rejecting a final symlink. Linux also checks
+/// ownership and mode 0700. Windows relies on the parent ACL.
 void requirePrivateFolder(String path, {FileMessageFormatter? formatMessage}) {
   if (!Platform.isLinux) {
-    if (FileSystemEntity.typeSync(path, followLinks: false) != FileSystemEntityType.directory) {
+    if (FileSystemEntity.typeSync(_trimTrailingSlashes(path), followLinks: false) != FileSystemEntityType.directory) {
       throw FileSystemException(_msg('Expected own private 0700 folder', const [], formatMessage), path);
     }
     return;
@@ -907,6 +908,7 @@ void atomicPrivateWriteBytes(
   if (!dir.existsSync()) {
     makePrivateFolder(dir.path);
   }
+  if (privateFolder) requirePrivateFolder(dir.path, formatMessage: formatMessage);
   if (!Platform.isLinux) {
     final sep = Platform.pathSeparator;
     final name = File(path).uri.pathSegments.last;
@@ -936,7 +938,6 @@ void atomicPrivateWriteBytes(
     }
     return;
   }
-  if (privateFolder) requirePrivateFolder(dir.path, formatMessage: formatMessage);
   final temp = '${dir.path}/.${File(path).uri.pathSegments.last}.${_tempSuffix()}';
   final output = StagingFile(temp, exclusive: true, formatMessage: formatMessage);
   try {
@@ -1009,13 +1010,15 @@ void writeNewPrivate(String path, List<int> bytes) {
 /// [path] without trailing `/` and `/.` (`/` stays `/`, `.` stays `.`): with one, `lstat`/`open`
 /// resolve a final symlink even with `O_NOFOLLOW`.
 String _trimTrailingSlashes(String path) {
+  // Inspect both kinds of separator on Windows without rewriting the
+  // caller's drive, UNC prefix or any interior path components.
+  final minLength = Platform.isWindows && RegExp(r'^[A-Za-z]:[\\/]').hasMatch(path) ? 3 : 1;
   var out = path;
-  while (out.length > 1) {
-    if (out.endsWith('/')) {
+  while (out.length > minLength) {
+    if (out.endsWith('/') || (Platform.isWindows && out.endsWith(r'\'))) {
       out = out.substring(0, out.length - 1);
-    } else if (out.endsWith('/.')) {
-      out = out.substring(0, out.length - 2);
-      if (out.isEmpty) out = '/';
+    } else if (out.endsWith('/.') || (Platform.isWindows && out.endsWith(r'\.'))) {
+      out = out.substring(0, max(minLength, out.length - 2));
     } else {
       break;
     }
@@ -1027,6 +1030,7 @@ String _trimTrailingSlashes(String path) {
 /// directories are created as usual. An existing directory is left untouched; a
 /// symlink or regular file at [path] is refused.
 void makePrivateFolder(String path) {
+  path = _trimTrailingSlashes(path);
   if (!Platform.isLinux) {
     final type = FileSystemEntity.typeSync(path, followLinks: false);
     if (type == FileSystemEntityType.directory) return;
@@ -1036,7 +1040,6 @@ void makePrivateFolder(String path) {
     Directory(path).createSync(recursive: true);
     return;
   }
-  path = _trimTrailingSlashes(path);
   final there = FileSystemEntity.typeSync(path, followLinks: false);
   if (there == FileSystemEntityType.directory) return;
   if (there != FileSystemEntityType.notFound) {
@@ -1065,6 +1068,16 @@ int? debugShortWrite;
 
 /// Tests only: make `write(2)` in [PrivateFolder.writeNew] return 0 (nothing written, no errno).
 bool debugWriteReturnsZero = false;
+
+int _writeLength(String path, int offset, int remaining) {
+  final limit = debugFailWriteAfter;
+  if (limit != null) {
+    if (offset >= limit) throw FileSystemException('write', path, const OSError('No space left on device', 28));
+    remaining = min(remaining, limit - offset);
+  }
+  final short = debugShortWrite;
+  return short != null && short > 0 ? min(short, remaining) : remaining;
+}
 
 /// A handle on a real directory (`O_NOFOLLOW|O_DIRECTORY`) owned by this account
 /// and not writable by group or others (checked on the opened descriptor).
@@ -1190,14 +1203,7 @@ final class PrivateFolder {
         buffer.asTypedList(bytes.length).setAll(0, bytes);
         var offset = 0;
         while (offset < bytes.length) {
-          final limit = debugFailWriteAfter;
-          if (limit != null && offset >= limit) {
-            throw FileSystemException('write', where, const OSError('No space left on device', 28));
-          }
-          var want = bytes.length - offset;
-          if (limit != null) want = want.clamp(1, limit - offset);
-          final short = debugShortWrite;
-          if (short != null && short > 0 && want > short) want = short;
+          final want = _writeLength(where, offset, bytes.length - offset);
           final n = debugWriteReturnsZero ? 0 : libc.write(out, buffer + offset, want);
           if (n < 0) throw FileSystemException('write', where, _lastError());
           if (n == 0) throw FileSystemException('write', where, const OSError('Nothing was written', 5));
