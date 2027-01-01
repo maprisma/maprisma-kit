@@ -29,7 +29,9 @@ String windowsFilePath([Map<String, String>? env]) => '${xdgConfigHome(env)}/map
 Map<String, dynamic> readWindowsFile([Map<String, String>? env]) {
   final path = windowsFilePath(env);
   try {
-    if (Platform.isLinux) return _decodeWindows(readOwnFile(path, maxBytes: _maxBytes).bytes);
+    if (Platform.isLinux || Platform.isWindows) {
+      return _decodeWindows(readOwnFile(path, maxBytes: _maxBytes).bytes);
+    }
     if (FileSystemEntity.typeSync(path, followLinks: false) != FileSystemEntityType.file) return {};
     final file = File(path).openSync();
     try {

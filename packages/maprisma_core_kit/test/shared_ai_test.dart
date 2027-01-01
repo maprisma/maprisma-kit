@@ -6,6 +6,8 @@ import 'package:maprisma_core_kit/files.dart' show PrivateFolder, makePrivateFol
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import 'hard_link.dart';
+
 void main() {
   late Directory tmp;
   setUp(() => tmp = Directory.systemTemp.createTempSync('kit-shared-ai-'));
@@ -20,12 +22,14 @@ void main() {
 
     writeSharedHelper(file, 'codex');
     expect(readSharedHelper(file), 'codex');
-    expect(FileStat.statSync(p.dirname(file)).mode & 0x1ff, 0x1c0);
-    expect(FileStat.statSync(file).mode & 0x1ff, 0x180);
+    if (!Platform.isWindows) {
+      expect(FileStat.statSync(p.dirname(file)).mode & 0x1ff, 0x1c0);
+      expect(FileStat.statSync(file).mode & 0x1ff, 0x180);
+    }
 
     // Preserve unknown keys across updates.
     File(file).writeAsStringSync('${jsonEncode({'helper': 'codex', 'ask_ai': {'data': {'mail': true}}})}\n');
-    writeSharedHelper(file, 'claude');
+    writeSharedHelper(p.normalize(file), 'claude');
     expect(readSharedObject(file), {'helper': 'claude', 'ask_ai': {'data': {'mail': true}}});
 
     expect(() => writeSharedHelper(file, '../evil'), throwsArgumentError);
@@ -136,8 +140,7 @@ void main() {
         ..parent.createSync(recursive: true)
         ..writeAsStringSync('{"helper":"claude"}');
       final other = p.join(tmp.path, 'other-link');
-      final made = Process.runSync('ln', [file, other]);
-      expect(made.exitCode, 0);
+      createHardLink(file, other);
       expect(readSharedObject(file), isNull);
       expect(readSharedHelper(file), sharedHelperAuto);
       expect(() => writeSharedHelper(file, 'codex'), throwsA(isA<FileSystemException>()));
@@ -280,14 +283,19 @@ void main() {
       final file = settings();
       final dir = File(file).parent..createSync(recursive: true);
       final lock = p.join(dir.path, 'settings.lock');
-      expect(Process.runSync('mkfifo', [lock]).exitCode, 0);
-      expect(() => writeSharedHelper(file, 'codex'), throwsA(isA<FileSystemException>()));
-      File(lock).deleteSync();
+      if (!Platform.isWindows) {
+        expect(Process.runSync('mkfifo', [lock]).exitCode, 0);
+        expect(() => writeSharedHelper(file, 'codex'), throwsA(isA<FileSystemException>()));
+        File(lock).deleteSync();
+      }
       final other = File(p.join(tmp.path, 'other'))..writeAsStringSync('keep');
-      Process.runSync('chmod', ['0644', other.path]);
-      expect(Process.runSync('ln', [other.path, lock]).exitCode, 0);
+      if (!Platform.isWindows) Process.runSync('chmod', ['0644', other.path]);
+      createHardLink(other.path, lock);
       expect(() => writeSharedHelper(file, 'codex'), throwsA(isA<FileSystemException>()));
-      expect(FileStat.statSync(other.path).mode & 0x1ff, 0x1a4, reason: 'the other file keeps 0644');
+      expect(other.readAsStringSync(), 'keep');
+      if (!Platform.isWindows) {
+        expect(FileStat.statSync(other.path).mode & 0x1ff, 0x1a4, reason: 'the other file keeps 0644');
+      }
       expect(File(file).existsSync(), isFalse);
     });
   });

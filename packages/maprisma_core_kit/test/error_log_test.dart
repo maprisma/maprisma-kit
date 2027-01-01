@@ -6,6 +6,8 @@ import 'package:maprisma_core_kit/files.dart';
 import 'package:maprisma_core_kit/testing.dart';
 import 'package:test/test.dart';
 
+import 'hard_link.dart';
+
 /// An error whose text writes to the log again (an error while logging).
 final class _Nested {
   _Nested(this.log);
@@ -54,10 +56,7 @@ void main() {
       expect(target.readAsStringSync(), 'keep');
 
       final other = File('${home.path}/other')..writeAsStringSync('keep');
-      final ln = Platform.isWindows
-          ? Process.runSync('fsutil.exe', ['hardlink', 'create', '${folder.path}\\hard', other.path])
-          : Process.runSync('ln', [other.path, '${home.path}/f/hard']);
-      expect(ln.exitCode, 0);
+      createHardLink(other.path, '${folder.path}/hard');
       expect(() => folder.append('hard', utf8.encode('x')), throwsA(isA<FileSystemException>()));
       expect(other.readAsStringSync(), 'keep');
 
@@ -165,7 +164,7 @@ void main() {
       final dir = Directory('${home.state}/app')..createSync(recursive: true);
       final other = File('${home.path}/other')..writeAsStringSync('o' * 400);
       chmodPath(other.path, 0x180); // 0600: refused by the link count, not by a loose mode
-      expect(Process.runSync('ln', [other.path, '${dir.path}/errors.log']).exitCode, 0);
+      createHardLink(other.path, '${dir.path}/errors.log');
       final log = ErrorLog(dir.path, maxBytes: 300);
       expect(log.write('x', null), isFalse);
       expect(File('${dir.path}/errors.log.1').existsSync(), isFalse);

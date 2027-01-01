@@ -100,6 +100,7 @@ void writeSharedHelper(String path, String helper) {
   if (helper != sharedHelperAuto && !validSharedHelperId(helper)) {
     throw ArgumentError.value(helper, 'helper');
   }
+  if (Platform.isWindows) path = path.replaceAll(r'\', '/');
   final cut = path.lastIndexOf('/');
   final name = path.substring(cut + 1);
   if (path.contains('\x00') || name.isEmpty || name == '.' || name == '..') {

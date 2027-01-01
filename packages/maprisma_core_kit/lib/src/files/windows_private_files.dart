@@ -24,6 +24,11 @@ typedef _InfoNative = Int32 Function(IntPtr, Uint32, Pointer<Void>, Uint32);
 typedef _InfoDart = int Function(int, int, Pointer<Void>, int);
 final _getInfo = _kernel.lookupFunction<_InfoNative, _InfoDart>('GetFileInformationByHandleEx');
 final _setInfo = _kernel.lookupFunction<_InfoNative, _InfoDart>('SetFileInformationByHandle');
+final _readFile = _kernel
+    .lookupFunction<
+      Int32 Function(IntPtr, Pointer<Uint8>, Uint32, Pointer<Uint32>, Pointer<Void>),
+      int Function(int, Pointer<Uint8>, int, Pointer<Uint32>, Pointer<Void>)
+    >('ReadFile');
 final _writeFile = _kernel
     .lookupFunction<
       Int32 Function(IntPtr, Pointer<Uint8>, Uint32, Pointer<Uint32>, Pointer<Void>),
@@ -148,6 +153,40 @@ final class _WindowsFile {
   }
 
   void close() => _closeHandle(handle);
+}
+
+OwnFileRead _readWindowsFile(String path, int maxBytes) {
+  const genericRead = 0x80000000;
+  try {
+    final file = _WindowsFile.open(path, genericRead, _openExisting);
+    try {
+      // No write or delete sharing. Bound the total even for a growing file.
+      final size = file.identity().size;
+      if (size < 0 || size > maxBytes) return (missing: false, bytes: null);
+      final result = Uint8List(size);
+      final buffer = _winBuffer(4 + min(65536, size));
+      try {
+        final count = buffer.cast<Uint32>();
+        final data = buffer.cast<Uint8>() + 4;
+        for (var offset = 0; offset < size;) {
+          final length = min(65536, size - offset);
+          if (_readFile(file.handle, data, length, count, nullptr) == 0 || count.value == 0) {
+            return (missing: false, bytes: null);
+          }
+          result.setRange(offset, offset + count.value, data.asTypedList(count.value));
+          offset += count.value;
+        }
+        return (missing: false, bytes: result);
+      } finally {
+        _localFree(buffer);
+      }
+    } finally {
+      file.close();
+    }
+  } on FileSystemException catch (error) {
+    final code = error.osError?.errorCode;
+    return (missing: code == 2 || code == 3, bytes: null);
+  }
 }
 
 FileIdentity _writeWindowsFile(String path, List<int> bytes, {bool append = false}) {

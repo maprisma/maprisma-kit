@@ -48,6 +48,19 @@ void main() {
     expect(target.readAsStringSync(), 'keep');
   });
 
+  test('bounded reads round-trip multi-chunk private writes and distinguish missing files', () {
+    final path = p.join(tmp.path, 'large');
+    expect(readOwnFile(path).missing, isTrue);
+    final bytes = List.generate(131073, (i) => i & 255);
+    writeNewPrivate(path, bytes);
+    final refused = readOwnFile(path, maxBytes: bytes.length - 1);
+    expect(refused.missing, isFalse);
+    expect(refused.bytes, isNull);
+    expect(readOwnFile(path, maxBytes: bytes.length).bytes, bytes);
+    atomicPrivateWriteBytes(path, const []);
+    expect(readOwnFile(path, maxBytes: 0).bytes, isEmpty);
+  });
+
   test('atomicPrivateWrite creates 0700 parent and 0600 file, enforces requirePrivateFolder', () {
     final target = p.join(tmp.path, 'private', 'config.json');
     atomicPrivateWrite(target, '{"ok":true}', privateFolder: true);

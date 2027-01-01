@@ -683,6 +683,7 @@ OwnFileRead readOwnFile(String path, {int maxBytes = 512 * 1024}) {
   if (!Platform.isLinux) {
     if (maxBytes < 0) throw ArgumentError(_msg('Invalid file size limit.'));
     if (path.isEmpty || path.contains('\x00')) return (missing: false, bytes: null);
+    if (Platform.isWindows) return _readWindowsFile(path, maxBytes);
     final type = FileSystemEntity.typeSync(path, followLinks: false);
     if (type == FileSystemEntityType.notFound) return (missing: true, bytes: null);
     if (type != FileSystemEntityType.file) return (missing: false, bytes: null);

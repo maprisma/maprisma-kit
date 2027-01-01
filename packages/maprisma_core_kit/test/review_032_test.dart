@@ -8,6 +8,8 @@ import 'package:maprisma_core_kit/maprisma_core_kit.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import 'hard_link.dart';
+
 void main() {
   late Directory tmp;
   setUp(() => tmp = Directory.systemTemp.createTempSync('kit-032-'));
@@ -40,7 +42,12 @@ void main() {
 
   group('windows.json', () {
     late Map<String, String> env;
-    setUp(() => env = {'HOME': tmp.path, 'XDG_CONFIG_HOME': '${tmp.path}/config', 'XDG_STATE_HOME': '${tmp.path}/state'});
+    setUp(() => env = {
+      'HOME': tmp.path,
+      if (Platform.isWindows) 'USERPROFILE': tmp.path,
+      'XDG_CONFIG_HOME': '${tmp.path}/config',
+      'XDG_STATE_HOME': '${tmp.path}/state',
+    });
 
     test('a group-writable maprisma folder is refused for writing', () async {
       final dir = Directory('${tmp.path}/config/maprisma')..createSync(recursive: true);
@@ -57,13 +64,15 @@ void main() {
       Link(windowsFilePath(env)).createSync(other.path); // never followed
       expect(chosenWindowStyle(env), 'solid');
       Link(windowsFilePath(env)).deleteSync();
-      Process.runSync('ln', [other.path, windowsFilePath(env)]);
+      createHardLink(other.path, windowsFilePath(env));
       expect(chosenWindowStyle(env), 'solid', reason: 'two hard links');
       await writeWindowsSetting('style', 'glassy', env);
       expect(other.readAsStringSync(), '{"style": "transparent"}', reason: 'the linked file is untouched');
       expect(chosenWindowStyle(env), 'glassy');
-      Process.runSync('chmod', ['0666', windowsFilePath(env)]);
-      expect(chosenWindowStyle(env), 'solid', reason: 'writable by others');
+      if (!Platform.isWindows) {
+        Process.runSync('chmod', ['0666', windowsFilePath(env)]);
+        expect(chosenWindowStyle(env), 'solid', reason: 'writable by others');
+      }
     });
   });
 
@@ -130,7 +139,12 @@ void main() {
   });
 
   test('windows.json: an unwritable value is not kept, a too large result is never written', () async {
-    final env = {'HOME': tmp.path, 'XDG_CONFIG_HOME': '${tmp.path}/config', 'XDG_STATE_HOME': '${tmp.path}/state'};
+    final env = {
+      'HOME': tmp.path,
+      if (Platform.isWindows) 'USERPROFILE': tmp.path,
+      'XDG_CONFIG_HOME': '${tmp.path}/config',
+      'XDG_STATE_HOME': '${tmp.path}/state',
+    };
     File(windowsFilePath(env))
       ..createSync(recursive: true)
       ..writeAsStringSync('{"style": "glassy", "x": 1e500}');
