@@ -33,10 +33,7 @@ Map<String, dynamic> readWindowsFile([Map<String, String>? env]) {
     if (FileSystemEntity.typeSync(path, followLinks: false) != FileSystemEntityType.file) return {};
     final file = File(path).openSync();
     try {
-      final bytes = file.readSync(_maxBytes + 1);
-      if (bytes.length > _maxBytes) return {};
-      final value = jsonDecode(utf8.decode(bytes, allowMalformed: true));
-      return value is Map<String, dynamic> ? value : {};
+      return _decodeWindows(file.readSync(_maxBytes + 1));
     } finally {
       file.closeSync();
     }
@@ -46,7 +43,7 @@ Map<String, dynamic> readWindowsFile([Map<String, String>? env]) {
 }
 
 Map<String, dynamic> _decodeWindows(List<int>? bytes) {
-  if (bytes == null || bytes.isEmpty) return {};
+  if (bytes == null || bytes.isEmpty || bytes.length > _maxBytes) return {};
   try {
     final value = jsonDecode(utf8.decode(bytes, allowMalformed: true));
     return value is Map<String, dynamic> && _writable(value, 1) ? value : {};
@@ -96,6 +93,13 @@ double windowAlpha(String resolved) => switch (resolved) {
   _ => 1.0,
 };
 
+List<int> _encodeWindows(Map<String, dynamic> settings, String path) {
+  if (!_writable(settings, 1)) throw FileSystemException('Invalid windows.json value', path);
+  final bytes = utf8.encode('${const JsonEncoder.withIndent('  ').convert(settings)}\n');
+  if (bytes.length > _maxBytes) throw FileSystemException('windows.json would be too large', path);
+  return bytes;
+}
+
 /// Writes one key to `windows.json`, preserving all other keys.
 ///
 /// On Linux, everything goes through the pinned folder ([PrivateFolder]: a real directory of
@@ -112,10 +116,7 @@ Future<void> writeWindowsSetting(String key, Object value, [Map<String, String>?
       folder.restrictToOwner();
       folder.withLock('windows.lock', () {
         final settings = _decodeWindows(folder.readOwn('windows.json', maxBytes: _maxBytes).bytes)..[key] = value;
-        final bytes = utf8.encode('${const JsonEncoder.withIndent('  ').convert(settings)}\n');
-        // never write a file the next read would refuse
-        if (bytes.length > _maxBytes) throw FileSystemException('windows.json would be too large', path);
-        folder.replace('windows.json', bytes);
+        folder.replace('windows.json', _encodeWindows(settings, path));
       });
     } finally {
       folder.close();
@@ -124,9 +125,7 @@ Future<void> writeWindowsSetting(String key, Object value, [Map<String, String>?
   }
   await dir.create(recursive: true);
   final settings = readWindowsFile(env)..[key] = value;
-  final tmp = File('$path.$pid.${DateTime.now().microsecondsSinceEpoch}.tmp');
-  await tmp.writeAsString('${const JsonEncoder.withIndent('  ').convert(settings)}\n', flush: true);
-  await tmp.rename(path);
+  atomicPrivateWriteBytes(path, _encodeWindows(settings, path));
 }
 
 /// `Settings › Window › App windows` choices, optionally translated with [tr].

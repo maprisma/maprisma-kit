@@ -72,12 +72,14 @@ void main() {
       expect(s.size, 3);
       // Advisory non-blocking lock prevents a second open.
       expect(() => StagingFile(stagingPath), throwsStateError);
+      expect(() => StagingFile(stagingPath, resume: false), throwsStateError);
+      expect(s.size, 3);
       s.publish(finalPath);
     } finally {
       s.close();
     }
     expect(File(finalPath).readAsStringSync(), 'abc');
-    expect(mode(finalPath), 0x180);
+    if (!Platform.isWindows) expect(mode(finalPath), 0x180);
     expect(File(stagingPath).existsSync(), isFalse);
 
     // Closing an unpublished exclusive StagingFile automatically unlinks it.
@@ -129,6 +131,29 @@ void main() {
     expect(Directory(p.join(box.path, 'sub')).existsSync(), isTrue);
   });
 
+  test('cleanup distinguishes a same-sized replacement from the original', () {
+    final box = PrivateFolder.open(p.join(tmp.path, 'box'));
+    addTearDown(box.close);
+    final original = box.writeNew('out', [1, 2]);
+    final replacement = box.writeNew('new', [3, 4]);
+    box.rename('new', 'out');
+    expect(box.removeIfSame('out', original), isFalse);
+    expect(File(p.join(box.path, 'out')).readAsBytesSync(), [3, 4]);
+    expect(box.removeIfSame('out', replacement), isTrue);
+  });
+
+  test('linked locks reject all callbacks and leave the target intact', () async {
+    final target = File(p.join(tmp.path, 'target'))..writeAsStringSync('keep');
+    final lock = p.join(tmp.path, 'lock');
+    Link(lock).createSync(target.path);
+    var calls = 0;
+    expect(() => withFileLock(lock, () => ++calls), throwsA(isA<FileSystemException>()));
+    await expectLater(withFileLockAsync(lock, () async => ++calls), throwsA(isA<FileSystemException>()));
+    await expectLater(tryWithFileLock(lock, () async => ++calls), throwsA(isA<FileSystemException>()));
+    expect(calls, 0);
+    expect(target.readAsStringSync(), 'keep');
+  });
+
   test('PrivateFolder enforces 0700 creation, rejects symlinks and group/world-writable dirs, supports replace', () {
     final dirPath = p.join(tmp.path, 'box');
     final box = PrivateFolder.open(dirPath);
@@ -173,7 +198,7 @@ void main() {
     final lock = p.join(tmp.path, 'settings.lock');
     final result = withFileLock(lock, () => 42);
     expect(result, 42);
-    expect(mode(lock), 0x180);
+    if (!Platform.isWindows) expect(mode(lock), 0x180);
 
     // Passing an async closure to synchronous withFileLock is rejected.
     expect(() => withFileLock(lock, () async => 1), throwsArgumentError);

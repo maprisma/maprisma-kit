@@ -54,15 +54,19 @@ void main() {
       expect(target.readAsStringSync(), 'keep');
 
       final other = File('${home.path}/other')..writeAsStringSync('keep');
-      final ln = Process.runSync('ln', [other.path, '${home.path}/f/hard']);
+      final ln = Platform.isWindows
+          ? Process.runSync('fsutil.exe', ['hardlink', 'create', '${folder.path}\\hard', other.path])
+          : Process.runSync('ln', [other.path, '${home.path}/f/hard']);
       expect(ln.exitCode, 0);
       expect(() => folder.append('hard', utf8.encode('x')), throwsA(isA<FileSystemException>()));
       expect(other.readAsStringSync(), 'keep');
 
-      expect(Process.runSync('mkfifo', ['${home.path}/f/fifo']).exitCode, 0);
-      expect(() => folder.append('fifo', utf8.encode('x')), throwsA(isA<FileSystemException>()));
+      if (!Platform.isWindows) {
+        expect(Process.runSync('mkfifo', ['${home.path}/f/fifo']).exitCode, 0);
+        expect(() => folder.append('fifo', utf8.encode('x')), throwsA(isA<FileSystemException>()));
+      }
 
-      for (final bad in ['', '.', '..', 'a/b']) {
+      for (final bad in ['', '.', '..', 'a/b', if (Platform.isWindows) ...[r'..\other', 'log:stream']]) {
         expect(() => folder.append(bad, const [1]), throwsArgumentError);
         expect(() => folder.rename(bad, 'x'), throwsArgumentError);
         expect(() => folder.rename('x', bad), throwsArgumentError);

@@ -12,6 +12,8 @@ import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
 
+part 'windows_private_files.dart';
+
 const _oRdonly = 0;
 const _oWronly = 1;
 const _oRdwr = 2;
@@ -166,6 +168,8 @@ int get fileOwnerUid => Platform.isLinux ? _Libc.instance.getuid() : 0;
 typedef FileIdentity = ({int uid, int links, int mode, int inode, int device, int size});
 
 /// Owner, link count, mode, inode, device and size from Linux `statx(2)`.
+/// On Windows, uid and permissions are placeholders, not ACL checks. A zero
+/// inode means no representable file identifier is available for cleanup.
 ///
 /// `statx` has a stable ABI layout on every supported Linux architecture.
 FileIdentity? fileIdentity(
@@ -176,6 +180,17 @@ FileIdentity? fileIdentity(
   if (!Platform.isLinux) {
     if (path.isEmpty || path.contains('\x00')) return null;
     try {
+      if (Platform.isWindows) {
+        final file = _WindowsFile.open(
+          path, 0, _openExisting,
+          inspect: true, noFollow: noFollow, share: _shareRead | _shareWrite | _shareDelete,
+        );
+        try {
+          return file.identity();
+        } finally {
+          file.close();
+        }
+      }
       final type = FileSystemEntity.typeSync(path, followLinks: !noFollow);
       if (type == FileSystemEntityType.notFound) return null;
       final mode = switch (type) {
@@ -351,6 +366,17 @@ int _openLockFd(String lockPath, {FileMessageFormatter? formatMessage}) =>
 /// Throws [ArgumentError] if [body] returns a [Future] (use [withFileLockAsync] or
 /// [tryWithFileLock] for async critical sections so the lock is not released early).
 T withFileLock<T>(String lockPath, T Function() body, {FileMessageFormatter? formatMessage}) {
+  if (Platform.isWindows) {
+    final lock = _WindowsLock(lockPath);
+    try {
+      lock.acquire(wait: true);
+      final result = body();
+      if (result is Future) throw ArgumentError('withFileLock requires a synchronous callback.');
+      return result;
+    } finally {
+      lock.close();
+    }
+  }
   if (!Platform.isLinux) {
     final raf = File(lockPath).openSync(mode: FileMode.write);
     try {
@@ -392,6 +418,17 @@ Future<T> withFileLockAsync<T>(
   Future<T> Function() action, {
   FileMessageFormatter? formatMessage,
 }) async {
+  if (Platform.isWindows) {
+    final lock = _WindowsLock(lockPath);
+    try {
+      while (!lock.acquire()) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      return await action();
+    } finally {
+      lock.close();
+    }
+  }
   if (!Platform.isLinux) {
     final raf = File(lockPath).openSync(mode: FileMode.write);
     try {
@@ -426,6 +463,15 @@ Future<T?> tryWithFileLock<T>(
   Future<T> Function() action, {
   FileMessageFormatter? formatMessage,
 }) async {
+  if (Platform.isWindows) {
+    final lock = _WindowsLock(lockPath);
+    try {
+      if (!lock.acquire()) return null;
+      return await action();
+    } finally {
+      lock.close();
+    }
+  }
   if (!Platform.isLinux) {
     final raf = File(lockPath).openSync(mode: FileMode.write);
     var locked = false;
@@ -682,14 +728,21 @@ class StagingFile {
       } else {
         _created = true;
       }
-      _raf = File(path).openSync(mode: resume ? FileMode.append : FileMode.write);
+      _raf = File(path).openSync(mode: FileMode.append);
       try {
         _raf!.lockSync(FileLock.exclusive);
       } on FileSystemException {
         close();
         throw StateError(_msg('{0} is locked by another process', [File(path).uri.pathSegments.last], _format));
       }
-      fd = -1;
+      if (!resume) {
+        try {
+          truncate();
+        } catch (_) {
+          close();
+          rethrow;
+        }
+      }
       inode = 0;
       device = 0;
       return;
@@ -743,7 +796,7 @@ class StagingFile {
   final String path;
   final bool _exclusive;
   final FileMessageFormatter? _format;
-  late int fd;
+  int fd = -1;
   late int inode;
   late int device;
   RandomAccessFile? _raf;
@@ -755,6 +808,7 @@ class StagingFile {
   void truncate() {
     if (_raf != null) {
       _raf!.truncateSync(0);
+      _raf!.setPositionSync(0);
       return;
     }
     if (_Libc.instance.ftruncate(fd, 0) != 0) {
@@ -857,6 +911,16 @@ void atomicPrivateWriteBytes(
     final name = File(path).uri.pathSegments.last;
     final temp = '${dir.path}$sep.$name.${_tempSuffix()}';
     final tmpFile = File(temp);
+    if (Platform.isWindows) {
+      final written = _writeWindowsFile(temp, bytes);
+      try {
+        tmpFile.renameSync(path);
+      } on FileSystemException {
+        _removeWindowsFile(temp, written);
+        rethrow;
+      }
+      return;
+    }
     try {
       tmpFile.writeAsBytesSync(bytes, flush: true);
       tmpFile.renameSync(path);
@@ -894,6 +958,10 @@ void atomicPrivateWrite(
 /// through a symlink (`O_NOFOLLOW`) and never over an existing file (`O_EXCL`).
 /// Synced on success; unlinked on write failure so nothing half-written remains.
 void writeNewPrivate(String path, List<int> bytes) {
+  if (Platform.isWindows) {
+    _writeWindowsFile(path, bytes);
+    return;
+  }
   if (!Platform.isLinux) {
     if (FileSystemEntity.typeSync(path, followLinks: false) != FileSystemEntityType.notFound) {
       throw FileSystemException('open', path, const OSError('File exists', 17));
@@ -1046,7 +1114,8 @@ final class PrivateFolder {
   int _fd;
 
   static void _plain(String name) {
-    if (name.isEmpty || name == '.' || name == '..' || name.contains('/')) {
+    if (name.isEmpty || name == '.' || name == '..' || name.contains('/') || name.contains('\x00') ||
+        (Platform.isWindows && (name.contains(r'\') || name.contains(':') || name.endsWith('.') || name.endsWith(' ')))) {
       throw ArgumentError.value(name, 'name', 'not a plain file name');
     }
   }
@@ -1104,6 +1173,7 @@ final class PrivateFolder {
     _plain(name);
     if (!Platform.isLinux) {
       final where = _child(name);
+      if (Platform.isWindows) return _writeWindowsFile(where, bytes);
       writeNewPrivate(where, bytes);
       return fileIdentity(where, noFollow: true);
     }
@@ -1178,6 +1248,9 @@ final class PrivateFolder {
   /// Returns whether it was removed.
   bool removeIfSame(String name, FileIdentity? written) {
     if (written == null) return false;
+    _plain(name);
+    if (Platform.isWindows) return _removeWindowsFile(_child(name), written);
+    if (!Platform.isLinux && written.inode == 0) return false;
     final now = identity(name);
     if (now == null || now.mode & 0xf000 != 0x8000 || now.device != written.device || now.inode != written.inode) {
       return false;
@@ -1198,6 +1271,10 @@ final class PrivateFolder {
   void append(String name, List<int> bytes) {
     _plain(name);
     if (!Platform.isLinux) {
+      if (Platform.isWindows) {
+        _writeWindowsFile(_child(name), bytes, append: true);
+        return;
+      }
       File(_child(name)).writeAsBytesSync(bytes, mode: FileMode.append, flush: true);
       return;
     }

@@ -138,6 +138,9 @@ void main() {
     await writeWindowsSetting('theme_blur', true, env);
     expect(readWindowsFile(env), {'theme_blur': true});
     await expectLater(writeWindowsSetting('pad', 'x' * 5000, env), throwsA(isA<FileSystemException>()));
+    for (final value in [double.infinity, double.nan, 'ä' * 2048]) {
+      await expectLater(writeWindowsSetting('bad', value, env), throwsA(isA<FileSystemException>()));
+    }
     expect(readWindowsFile(env), {'theme_blur': true});
   });
 
