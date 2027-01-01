@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:maprisma_core_kit/process.dart' show ProcessRunner;
 
 import '../window_style/window_style.dart';

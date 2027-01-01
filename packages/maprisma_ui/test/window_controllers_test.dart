@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:maprisma_core_kit/process.dart' show RunOutput;
 import 'package:maprisma_core_kit/testing.dart' show FakeProcessRunner, TempHome;

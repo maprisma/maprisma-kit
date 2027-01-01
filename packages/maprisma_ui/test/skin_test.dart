@@ -6,7 +6,7 @@
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:maprisma_core_kit/desktop.dart' show readWindowsFile, writeWindowsSetting;
 import 'package:maprisma_core_kit/files.dart' show fileStatStamp;

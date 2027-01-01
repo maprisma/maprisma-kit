@@ -24,7 +24,7 @@ Safe for `<app>_core` backend/CLI packages and background isolates. Depends only
 
 ### `packages/maprisma_ui` (Flutter desktop UI)
 
-Depends on `flutter` and `maprisma_core_kit`. Widgets read corner radii and optional borders from `MaprismaStyleExtension` (`ThemeExtension`) with Material defaults so each app keeps its own theme/skin system.
+Requires Flutter 3.47 or newer, Dart 3.13 or newer, `material_ui` and `maprisma_core_kit`. Starting with 0.9.0, use `package:material_ui/material_ui.dart` for Material widgets, theme types and `GlobalMaterialLocalizations` throughout the consuming app and its tests. Widgets read corner radii and optional borders from `MaprismaStyleExtension` (`ThemeExtension`) with Material defaults so each app keeps its own theme/skin system.
 
 | Barrel | Contents |
 | --- | --- |

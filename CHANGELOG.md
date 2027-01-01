@@ -5,6 +5,11 @@ All notable changes to `maprisma-kit` (`maprisma_core_kit` and `maprisma_ui`) ar
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.9.0] - 2027-01-01
+
+### Changed
+- Migrated maprisma_ui to material_ui 1.14.0. Consumers using the public theme and widget types must migrate their Material imports and localization delegates together. The Dart core API is unchanged.
+
 ## [0.8.15] - 2026-12-30
 
 ### Fixed

@@ -1,7 +1,7 @@
 import 'dart:math' as math;
 import 'dart:ui' show lerpDouble;
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// Lightweight [ThemeExtension] allowing each Maprisma app to pass its active
 /// corner radius, optional skin border, and monospace font family into
