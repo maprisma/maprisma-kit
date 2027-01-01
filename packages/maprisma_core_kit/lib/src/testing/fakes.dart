@@ -142,6 +142,7 @@ final class TempHome {
     final home = dir.path;
     final env = <String, String>{
       'HOME': home,
+      if (Platform.isWindows) 'USERPROFILE': home,
       'XDG_CONFIG_HOME': '$home/.config',
       'XDG_STATE_HOME': '$home/.local/state',
       'XDG_DATA_HOME': '$home/.local/share',

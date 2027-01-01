@@ -19,7 +19,7 @@ void main() {
     final handlers = installMaprismaErrorHandlers(appId: 'demo', environment: home.environment);
     try {
       expect(MaprismaErrorHandlers.current, same(handlers));
-      expect(handlers.log.folder, '${home.state}/demo');
+      expect(Directory(handlers.log.folder).uri, Directory('${home.state}/demo').uri);
       final details = FlutterErrorDetails(
         exception: StateError('layout broke'),
         stack: StackTrace.fromString('#0 build (file:///w.dart:3:4)'),
@@ -32,7 +32,7 @@ void main() {
       expect(text, contains('StateError: Bad state: layout broke'));
       expect(text, contains('context: rendering library: during layout'));
       expect(text, contains('#0 build (file:///w.dart:3:4)'));
-      expect(File('${home.state}/demo/errors.log').statSync().mode & 0x1ff, 0x180);
+      if (!Platform.isWindows) expect(File('${home.state}/demo/errors.log').statSync().mode & 0x1ff, 0x180);
     } finally {
       handlers.uninstall();
       expect(FlutterError.onError, equals(presented.add)); // the previous handler is back

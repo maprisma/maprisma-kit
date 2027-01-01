@@ -258,7 +258,7 @@ void main() {
 
     setUp(() {
       tmp = Directory.systemTemp.createTempSync('maprisma-update-test-');
-      Process.runSync('chmod', ['700', tmp.path]);
+      if (!Platform.isWindows) Process.runSync('chmod', ['700', tmp.path]);
     });
 
     tearDown(() {
@@ -690,7 +690,7 @@ void main() {
       final paths = UpdatePaths(configFile: p.join(tmp.path, 'm1/c.json'), cacheDir: p.join(tmp.path, 'm1/cache'));
       final store = UpdateStore(paths);
       Directory(paths.cacheDir).createSync(recursive: true);
-      Process.runSync('chmod', ['700', paths.cacheDir]);
+      if (!Platform.isWindows) Process.runSync('chmod', ['700', paths.cacheDir]);
       File(paths.appCacheFile('launcher')).writeAsStringSync(
         jsonEncode({
           'schema': 1,
@@ -702,7 +702,7 @@ void main() {
           },
         }),
       );
-      Process.runSync('chmod', ['600', paths.appCacheFile('launcher')]);
+      if (!Platform.isWindows) Process.runSync('chmod', ['600', paths.appCacheFile('launcher')]);
 
       final parsed = store.readAppCache('launcher');
       expect(parsed, isNotNull);
@@ -876,7 +876,7 @@ void main() {
       final paths = UpdatePaths(configFile: p.join(tmp.path, 'm7/updates.json'), cacheDir: p.join(tmp.path, 'm7/cache'));
       final store = UpdateStore(paths);
       Directory(p.dirname(paths.configFile)).createSync(recursive: true);
-      Process.runSync('chmod', ['700', p.dirname(paths.configFile)]);
+      if (!Platform.isWindows) Process.runSync('chmod', ['700', p.dirname(paths.configFile)]);
 
       // Seed schema 1 file with Rust-written extra fields and auto_install: true.
       File(paths.configFile).writeAsStringSync(
@@ -890,7 +890,7 @@ void main() {
           },
         }),
       );
-      Process.runSync('chmod', ['600', paths.configFile]);
+      if (!Platform.isWindows) Process.runSync('chmod', ['600', paths.configFile]);
 
       await store.writeAppPrefs('launcher', const UpdatePrefs(schedule: UpdateSchedule.weekly, compat: false));
       final saved = jsonDecode(File(paths.configFile).readAsStringSync()) as Map<String, dynamic>;

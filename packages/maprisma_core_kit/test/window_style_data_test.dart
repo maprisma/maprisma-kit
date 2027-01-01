@@ -8,7 +8,12 @@ void main() {
   late Map<String, String> env;
   setUp(() {
     tmp = Directory.systemTemp.createTempSync('kit-window-style-');
-    env = {'HOME': tmp.path, 'XDG_CONFIG_HOME': '${tmp.path}/config', 'XDG_STATE_HOME': '${tmp.path}/state'};
+    env = {
+      'HOME': tmp.path,
+      if (Platform.isWindows) 'USERPROFILE': tmp.path,
+      'XDG_CONFIG_HOME': '${tmp.path}/config',
+      'XDG_STATE_HOME': '${tmp.path}/state',
+    };
   });
   tearDown(() => tmp.deleteSync(recursive: true));
 
@@ -36,8 +41,8 @@ void main() {
     await writeWindowsSetting('theme_blur', true, env);
     await writeWindowsSetting('style', 'transparent', env);
     expect(readWindowsFile(env), {'theme_blur': true, 'style': 'transparent'});
-    expect(FileStat.statSync(File(windowsFilePath(env)).parent.path).mode & 0x1ff, 0x1c0);
-    expect(FileStat.statSync(windowsFilePath(env)).mode & 0x1ff, 0x180);
+    if (!Platform.isWindows) expect(FileStat.statSync(File(windowsFilePath(env)).parent.path).mode & 0x1ff, 0x1c0);
+    if (!Platform.isWindows) expect(FileStat.statSync(windowsFilePath(env)).mode & 0x1ff, 0x180);
     expect(windowAlpha(resolvedWindowStyle(env)), transparentAlpha);
     await writeWindowsSetting('style', 'glassy', env);
     expect(windowAlpha(resolvedWindowStyle(env)), glassyAlpha);

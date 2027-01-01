@@ -23,6 +23,21 @@ final class _MockFetcher implements Fetcher {
   }
 }
 
+// Widget callbacks start real file operations. Wait for the observable
+// result while advancing both the real event loop and Flutter's fake clock.
+Future<void> _pumpUntil(WidgetTester tester, Future<bool> Function() ready) async {
+  final deadline = Stopwatch()..start();
+  while (deadline.elapsed < const Duration(seconds: 5)) {
+    await tester.pump(const Duration(milliseconds: 10));
+    if (await ready()) {
+      await tester.pumpAndSettle();
+      return;
+    }
+    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
+  }
+  fail('Update operation did not complete within five seconds');
+}
+
 void main() {
   late Directory tmp;
 
@@ -85,7 +100,7 @@ void main() {
     expect(find.byKey(const ValueKey('maprisma-update-header-button')), findsNothing);
 
     // After check finds v0.6.0, button appears with "Update available".
-    await updater.checkNow(force: true);
+    await tester.runAsync(() => updater.checkNow(force: true));
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('maprisma-update-header-button')), findsOneWidget);
     expect(find.text('Update available'), findsOneWidget);
@@ -141,7 +156,7 @@ void main() {
         ),
       ),
     );
-    await updater.checkNow(force: true);
+    await tester.runAsync(() => updater.checkNow(force: true));
     await tester.pumpAndSettle();
 
     expect(find.byKey(const ValueKey('maprisma-update-header-button')), findsOneWidget);
@@ -179,15 +194,22 @@ void main() {
     expect(find.text('Check for updates'), findsOneWidget);
     expect(find.text('Desktop compatibility hints'), findsOneWidget);
 
+    await tester.tap(find.text('Daily'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Weekly').last);
+    await _pumpUntil(tester, () async => (await updater.prefs()).schedule == UpdateSchedule.weekly);
+    expect((await updater.prefs()).schedule, UpdateSchedule.weekly);
+
     // Toggle compat switch off and verify persistence.
     await tester.tap(find.byKey(const ValueKey('maprisma-update-compat-toggle')));
-    await tester.pumpAndSettle();
+    await _pumpUntil(tester, () async => !(await updater.prefs()).compat);
     expect((await updater.prefs()).compat, isFalse);
 
     // Tap Check now.
     await tester.tap(find.byKey(const ValueKey('maprisma-update-check-now')));
-    await tester.pumpAndSettle();
+    await _pumpUntil(tester, () async => updater.current.checkedAt != null && !updater.current.checking);
     expect(updater.current.checkedAt, isNotNull);
+    expect((await updater.prefs()).schedule, UpdateSchedule.weekly);
     updater.dispose();
   });
 
@@ -219,7 +241,7 @@ void main() {
       processRunner: FakeProcessRunner(),
     );
     addTearDown(updater.dispose);
-    await updater.checkNow(force: true);
+    await tester.runAsync(() => updater.checkNow(force: true));
 
     await tester.pumpWidget(
       MaterialApp(
@@ -273,13 +295,14 @@ void main() {
       UpdateApp(id: 'theme', repo: 'maprisma/theme', assetPrefix: 'Maprisma-Theme', version: '0.5.8'),
       fetcher: fetcher,
       paths: makePaths('pacman_hint'),
+      operatingSystem: 'linux',
       environment: const {'XDG_CURRENT_DESKTOP': 'COSMIC'},
       exePath: '/usr/bin/maprisma-theme',
       which: (_) => null,
       processRunner: FakeProcessRunner(),
     );
     addTearDown(updater.dispose);
-    await updater.checkNow(force: true);
+    await tester.runAsync(() => updater.checkNow(force: true));
 
     await tester.pumpWidget(
       MaterialApp(
@@ -302,9 +325,9 @@ void main() {
   testWidgets('UpdateSettingsSection rolls back toggle when setPrefs fails on newer schema', (tester) async {
     final paths = makePaths('schema_rollback');
     Directory(File(paths.configFile).parent.path).createSync(recursive: true);
-    Process.runSync('chmod', ['700', File(paths.configFile).parent.path]);
+    if (!Platform.isWindows) Process.runSync('chmod', ['700', File(paths.configFile).parent.path]);
     File(paths.configFile).writeAsStringSync('{"schema": 2}\n');
-    Process.runSync('chmod', ['600', paths.configFile]);
+    if (!Platform.isWindows) Process.runSync('chmod', ['600', paths.configFile]);
 
     final updater = Updater(
       UpdateApp(id: 'launcher', repo: 'maprisma/launcher', assetPrefix: 'Maprisma-Launcher', version: '0.5.8'),
@@ -332,9 +355,10 @@ void main() {
       matching: find.byType(Switch),
     ));
     expect(switchWidget().value, isTrue);
+    expect(switchWidget().onChanged, isNotNull);
 
     await tester.tap(find.byKey(const ValueKey('maprisma-update-compat-toggle')));
-    await tester.pumpAndSettle();
+    await _pumpUntil(tester, () async => switchWidget().value);
     expect(switchWidget().value, isTrue);
     expect(File(paths.configFile).readAsStringSync(), '{"schema": 2}\n');
     updater.dispose();

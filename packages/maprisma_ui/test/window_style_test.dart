@@ -9,7 +9,12 @@ void main() {
   late Map<String, String> env;
   setUp(() {
     tmp = Directory.systemTemp.createTempSync('ui-window-style-');
-    env = {'HOME': tmp.path, 'XDG_CONFIG_HOME': '${tmp.path}/config', 'XDG_STATE_HOME': '${tmp.path}/state'};
+    env = {
+      'HOME': tmp.path,
+      if (Platform.isWindows) 'USERPROFILE': tmp.path,
+      'XDG_CONFIG_HOME': '${tmp.path}/config',
+      'XDG_STATE_HOME': '${tmp.path}/state',
+    };
   });
   tearDown(() => tmp.deleteSync(recursive: true));
 
@@ -174,7 +179,7 @@ void main() {
   });
 
   testWidgets('WindowStyleWatcher pauses while app lifecycle is hidden and resumes on resumed', (tester) async {
-    await writeWindowsSetting('style', 'solid', env);
+    await tester.runAsync(() => writeWindowsSetting('style', 'solid', env));
     var stats = 0;
     final watcher = WindowStyleWatcher(
       every: const Duration(milliseconds: 50),

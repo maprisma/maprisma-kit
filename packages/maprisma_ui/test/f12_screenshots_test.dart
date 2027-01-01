@@ -76,10 +76,10 @@ void main() {
     expect(s.shots.shooting, isFalse);
     final png = _files(s.folder, '.png');
     expect(png, hasLength(1));
-    expect(png.single.split('/').last, startsWith('maprisma-test-'));
+    expect(File(png.single).uri.pathSegments.last, startsWith('maprisma-test-'));
     expect(File(png.single).readAsBytesSync().sublist(1, 4), 'PNG'.codeUnits);
     expect(File(_files(s.folder, '.txt').single).readAsStringSync(), contains('button too small'));
-    expect(Directory(s.folder).statSync().mode & 0x1ff, 0x1c0);
+    if (!Platform.isWindows) expect(Directory(s.folder).statSync().mode & 0x1ff, 0x1c0);
   });
 
   testWidgets('Esc keeps the typed note (PopScope canPop: false), Enter too', (tester) async {
