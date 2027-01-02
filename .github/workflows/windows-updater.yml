@@ -1,0 +1,21 @@
+name: Windows updater
+on:
+  push:
+    branches: [win/self-updates, win/self-updates-material]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: windows-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - run: flutter pub get
+      - run: dart test -r expanded test/windows_update_test.dart
+        working-directory: packages/maprisma_core_kit

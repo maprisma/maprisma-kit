@@ -31,6 +31,9 @@ final class UpdateStrings {
 }
 
 const _en = <String, String>{
+  'windowsSetupPrompt': 'Save your work. The app will close and Windows Setup will open.',
+  'windowsManagedPrompt': 'Save your work. The app will restart after backing up the current version.',
+  'windowsPortablePrompt': 'Save your work. The app will close and a new portable copy will open from {0}. Existing shortcuts still open the old copy.',
   'Updates': 'Updates',
   'Update available': 'Update available',
   'Update available: {0} -> {1}': 'Update available: {0} → {1}',
@@ -85,6 +88,9 @@ const _en = <String, String>{
 };
 
 const _de = <String, String>{
+  'windowsSetupPrompt': 'Speichere deine Arbeit. Die App wird geschlossen und Windows Setup startet.',
+  'windowsManagedPrompt': 'Speichere deine Arbeit. Die App startet nach der Sicherung der aktuellen Version neu.',
+  'windowsPortablePrompt': 'Speichere deine Arbeit. Die App wird geschlossen und eine neue portable Kopie unter {0} geöffnet. Vorhandene Verknüpfungen öffnen weiterhin die alte Kopie.',
   'Updates': 'Updates',
   'Update available': 'Update verfügbar',
   'Update available: {0} -> {1}': 'Update verfügbar: {0} → {1}',
@@ -139,6 +145,9 @@ const _de = <String, String>{
 };
 
 const _es = <String, String>{
+  'windowsSetupPrompt': 'Guarda tu trabajo. La aplicación se cerrará y se abrirá el instalador de Windows.',
+  'windowsManagedPrompt': 'Guarda tu trabajo. La aplicación se reiniciará tras guardar una copia de la versión actual.',
+  'windowsPortablePrompt': 'Guarda tu trabajo. La aplicación se cerrará y se abrirá una nueva copia portátil desde {0}. Los accesos directos existentes abrirán la copia anterior.',
   'Updates': 'Actualizaciones',
   'Update available': 'Actualización disponible',
   'Update available: {0} -> {1}': 'Actualización disponible: {0} → {1}',
@@ -193,6 +202,9 @@ const _es = <String, String>{
 };
 
 const _fr = <String, String>{
+  'windowsSetupPrompt': 'Enregistrez votre travail. L’application va se fermer et le programme d’installation Windows va s’ouvrir.',
+  'windowsManagedPrompt': 'Enregistrez votre travail. L’application redémarrera après la sauvegarde de la version actuelle.',
+  'windowsPortablePrompt': 'Enregistrez votre travail. L’application va se fermer et une nouvelle copie portable s’ouvrira depuis {0}. Les raccourcis existants ouvriront toujours l’ancienne copie.',
   'Updates': 'Mises à jour',
   'Update available': 'Mise à jour disponible',
   'Update available: {0} -> {1}': 'Mise à jour disponible : {0} → {1}',
@@ -247,6 +259,9 @@ const _fr = <String, String>{
 };
 
 const _it = <String, String>{
+  'windowsSetupPrompt': 'Salva il lavoro. L’app verrà chiusa e si aprirà il programma di installazione di Windows.',
+  'windowsManagedPrompt': 'Salva il lavoro. L’app si riavvierà dopo il backup della versione attuale.',
+  'windowsPortablePrompt': 'Salva il lavoro. L’app verrà chiusa e una nuova copia portatile si aprirà da {0}. I collegamenti esistenti apriranno ancora la vecchia copia.',
   'Updates': 'Aggiornamenti',
   'Update available': 'Aggiornamento disponibile',
   'Update available: {0} -> {1}': 'Aggiornamento disponibile: {0} → {1}',
@@ -301,6 +316,9 @@ const _it = <String, String>{
 };
 
 const _nl = <String, String>{
+  'windowsSetupPrompt': 'Sla je werk op. De app sluit en Windows Setup wordt geopend.',
+  'windowsManagedPrompt': 'Sla je werk op. De app start opnieuw nadat er een back-up van de huidige versie is gemaakt.',
+  'windowsPortablePrompt': 'Sla je werk op. De app sluit en een nieuwe draagbare kopie wordt geopend vanuit {0}. Bestaande snelkoppelingen openen nog steeds de oude kopie.',
   'Updates': 'Updates',
   'Update available': 'Update beschikbaar',
   'Update available: {0} -> {1}': 'Update beschikbaar: {0} → {1}',
@@ -355,6 +373,9 @@ const _nl = <String, String>{
 };
 
 const _pl = <String, String>{
+  'windowsSetupPrompt': 'Zapisz pracę. Aplikacja zostanie zamknięta i otworzy się instalator systemu Windows.',
+  'windowsManagedPrompt': 'Zapisz pracę. Aplikacja uruchomi się ponownie po utworzeniu kopii zapasowej bieżącej wersji.',
+  'windowsPortablePrompt': 'Zapisz pracę. Aplikacja zamknie się, a nowa przenośna kopia otworzy się z folderu {0}. Istniejące skróty nadal otworzą starą kopię.',
   'Updates': 'Aktualizacje',
   'Update available': 'Dostępna aktualizacja',
   'Update available: {0} -> {1}': 'Dostępna aktualizacja: {0} → {1}',
@@ -409,6 +430,9 @@ const _pl = <String, String>{
 };
 
 const _pt = <String, String>{
+  'windowsSetupPrompt': 'Guarde o trabalho. A aplicação será fechada e o instalador do Windows será aberto.',
+  'windowsManagedPrompt': 'Guarde o trabalho. A aplicação será reiniciada após a cópia de segurança da versão atual.',
+  'windowsPortablePrompt': 'Guarde o trabalho. A aplicação será fechada e uma nova cópia portátil será aberta a partir de {0}. Os atalhos existentes continuam a abrir a cópia anterior.',
   'Updates': 'Atualizações',
   'Update available': 'Atualização disponível',
   'Update available: {0} -> {1}': 'Atualização disponível: {0} → {1}',

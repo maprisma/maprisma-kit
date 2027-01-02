@@ -328,7 +328,12 @@ class _UpdateSettingsSectionState extends State<UpdateSettingsSection> {
         final details = <String>[
           if (status.checkedAt != null) s.trf('Last checked: {0}', [_formatCheckedAt(status.checkedAt!)])
           else s.tr('Never checked'),
-          s.trf('Install mode: {0}', [_installModeLabel(s, status.mode)]),
+          s.trf('Install mode: {0}', [switch (widget.updater.windowsInstall) {
+            WindowsInstall.installer => 'Windows Setup',
+            WindowsInstall.portable => 'Portable ZIP',
+            WindowsInstall.managed => 'Maprisma Settings',
+            null => _installModeLabel(s, status.mode),
+          }]),
           if (_compatSummary(status).isNotEmpty) _compatSummary(status),
           if (status.error != null && status.error!.isNotEmpty) sanitizeCompatText(status.error!, maxLength: 200),
         ].join(' · ');
@@ -351,7 +356,7 @@ class _UpdateSettingsSectionState extends State<UpdateSettingsSection> {
                 ],
                 onChanged: _loaded ? (v) => unawaited(_updatePrefs(_prefs.copyWith(schedule: v))) : null,
               ),
-            SettingsToggle(
+            if (widget.updater.supportsDesktopCompatibility) SettingsToggle(
               key: const ValueKey('maprisma-update-compat-toggle'),
               title: s.tr('Desktop compatibility hints'),
               description: s.tr('Warn when a desktop or system upgrade affects this app.'),
@@ -409,6 +414,27 @@ Future<void> showUpdateProgressDialog(
   VoidCallback? onExit,
   Clock? clock,
 }) async {
+  final windows = updater.windowsInstall;
+  if (windows != null) {
+    final s = UpdateStrings.of(context, language: language);
+    final message = switch (windows) {
+      WindowsInstall.installer => s.tr('windowsSetupPrompt'),
+      WindowsInstall.managed => s.tr('windowsManagedPrompt'),
+      WindowsInstall.portable => s.trf('windowsPortablePrompt', [updater.windowsUpdateFolder]),
+    };
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(s.tr('Update now')),
+        content: Text(message),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: Text(s.tr('Close'))),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: Text(s.tr('Update now'))),
+        ],
+      ),
+    );
+    if (confirmed != true || !context.mounted) return;
+  }
   await showDialog<void>(
     context: context,
     barrierDismissible: false,
@@ -483,8 +509,9 @@ class _UpdateProgressDialogState extends State<_UpdateProgressDialog> {
     try {
       final shouldExit = await widget.updater.relaunch();
       if (shouldExit) {
-        if (widget.onExit != null) {
-          widget.onExit!();
+        final onExit = widget.onExit ?? widget.updater.onExit;
+        if (onExit != null) {
+          onExit();
         } else {
           exit(0);
         }
