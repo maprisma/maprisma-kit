@@ -21,6 +21,7 @@ import 'models.dart';
 import 'network.dart';
 import 'store.dart';
 import 'version.dart';
+import 'windows_update.dart';
 
 /// Callback for spawning a detached process (injectable in tests).
 typedef DetachedProcessSpawner =
@@ -57,6 +58,8 @@ final class Updater {
     this.extraAllowedHosts,
     this.verifySignature,
     this.customUpdate,
+    this.onExit,
+    this.canUpdate,
     DetachedProcessSpawner? spawnDetached,
     Future<void> Function(Uri url)? urlOpener,
     int? jitterSeconds,
@@ -95,11 +98,19 @@ final class Updater {
       _fetcher = http;
     }
     _downloader = downloader ?? _defaultDownload;
-    _mode = detectInstallMode(app, probe: _installProbe);
+    final detected = detectInstallMode(app, probe: _installProbe);
+    if (_isWindows && detected != InstallMode.dev && customUpdate == null) {
+      _windows = WindowsTarget.detect(app, _installProbe.exePath, _env);
+    }
+    _mode = _windows == null ? detected : InstallMode.userTarball;
     _current = UpdateStatus(current: app.version, mode: _mode);
   }
 
   final UpdateApp app;
+  /// Optional app-wide cleanup and exit after a successful update handoff.
+  final void Function()? onExit;
+  /// Return false while unsaved work or an active task prevents a Windows update.
+  final bool Function()? canUpdate;
   final String releasesUrl;
   final String compatUrl;
   final Set<String>? extraAllowedHosts;
@@ -132,6 +143,25 @@ final class Updater {
   Timer? _scheduleTimer;
   DateTime? _updatedFromAt;
   String? _pendingRelaunchPath;
+  WindowsTarget? _windows;
+  WindowsUpdate? _pendingWindows;
+  bool get _isWindows => _operatingSystem == 'windows';
+
+  /// Interactive installer, managed ZIP or new standalone portable copy.
+  WindowsInstall? get windowsInstall => _windows?.kind;
+  String? get windowsUpdateFolder => _windows?.root.path;
+  bool get supportsDesktopCompatibility => !_isWindows;
+
+  bool _hasPlatformAssets(List<ReleaseAsset> assets) {
+    if (_isWindows) {
+      if (assets.isEmpty) return false;
+      final target = _windows;
+      if (target != null) {
+        return assets.any((a) => a.name == target.asset && a.size <= maxUpdateBinaryBytes);
+      }
+    }
+    return hasAssetsForCurrentPlatform(assets, operatingSystem: _operatingSystem);
+  }
   Future<UpdateStatus>? _inFlightCheck;
   bool _disposed = false;
 
@@ -154,7 +184,7 @@ final class Updater {
   });
 
   // 0.0.0-dev denotes a missing bundle version, not an installed old release.
-  bool get _unknownLinuxBuild => _operatingSystem == 'linux' && app.version == '0.0.0-dev';
+  bool get _unknownBuild => (_operatingSystem == 'linux' || _isWindows) && app.version == '0.0.0-dev';
 
   /// Latest emitted [UpdateStatus].
   UpdateStatus get current => _current;
@@ -242,7 +272,7 @@ final class Updater {
     final etags = <String, String>{};
 
     // 1. Check public releases feed when the app has a public repo.
-    if (app.repo != null && !_unknownLinuxBuild) {
+    if (app.repo != null && !_unknownBuild) {
       final feedRes = await _fetchSharedJsonFeed(
         url: releasesUrl,
         force: force,
@@ -262,7 +292,9 @@ final class Updater {
           feed?['ok'] == false || entry is! Map || entry['version'] is! String ||
           SemVer.tryParse(entry['version'] as String) == null ||
           (updated != null && now.difference(updated) > sharedFeedCacheTtl);
-      if (_operatingSystem == 'linux' && (stale || (force && updated != null))) {
+      final candidate = feed == null ? null : _parseReleaseFromFeed(feed, app.repo!);
+      if ((_operatingSystem == 'linux' && (stale || (force && updated != null))) ||
+          (_isWindows && (stale || force || candidate == null))) {
         // A shared feed can return HTTP 200 with stale data when the server
         // hits its GitHub quota. A manual check also bypasses the catalog's TTL.
         final gh = await _fetchGitHubLatestRelease();
@@ -276,18 +308,19 @@ final class Updater {
               ? release
               : null;
         } else {
+          if (gh.errorCode == null) latest = null;
           error = gh.errorMessage;
           if (gh.errorCode == 'rate_limited') {
             backoffUntil = _store.readAppCache(app.id)?.backoffUntil ?? backoffUntil;
           }
           // Preserve a previously verified update across a transient outage.
-          final candidate = feed == null ? null : _parseReleaseFromFeed(feed, app.repo!);
-          if (candidate != null && (latest == null || isNewerStableVersion(candidate.version, latest.version))) {
+          if (gh.errorCode != null && candidate != null &&
+              (latest == null || isNewerStableVersion(candidate.version, latest.version))) {
             latest = candidate;
           }
         }
       } else if (feed != null) {
-        latest = _parseReleaseFromFeed(feed, app.repo!);
+        latest = candidate;
       }
     } else {
       latest = null;
@@ -295,7 +328,7 @@ final class Updater {
 
     // 2. Desktop compatibility check (feed + fast local probes).
     CompatResult compat = CompatResult.ok;
-    if (effectivePrefs.compat) {
+    if (effectivePrefs.compat && supportsDesktopCompatibility) {
       final compatFeed = await _fetchSharedJsonFeed(
         url: compatUrl,
         force: force,
@@ -419,8 +452,14 @@ final class Updater {
       return;
     }
 
-    if (_mode != InstallMode.appImage) {
-      sink.add(const UpdateFailed('unsupported_mode', 'In-place update is only available for AppImage installs.'));
+    final windows = _windows;
+    const busy = UpdateFailed('busy', 'Save your work and finish active tasks before updating.');
+    if (windows != null && canUpdate?.call() == false) {
+      sink.add(busy);
+      return;
+    }
+    if (windows == null && _mode != InstallMode.appImage) {
+      sink.add(const UpdateFailed('unsupported_mode', 'This installation does not support self-update.'));
       return;
     }
 
@@ -431,7 +470,7 @@ final class Updater {
     }
 
     final appImagePath = _env['APPIMAGE'] ?? '';
-    if (!isSafeAppImageTarget(appImagePath, probe: _installProbe)) {
+    if (windows == null && !isSafeAppImageTarget(appImagePath, probe: _installProbe)) {
       sink.add(const UpdateFailed('unsafe_target', 'AppImage location is not eligible for in-place update.'));
       return;
     }
@@ -449,18 +488,18 @@ final class Updater {
     }
 
     final targetVersion = release.version;
-    final expectedName = app.expectedAppImageName(targetVersion);
+    final expectedName = windows?.asset ?? app.expectedAppImageName(targetVersion);
     final expectedShaName = app.expectedSha256Name(expectedName);
 
     // Resolve asset metadata from releases.php or fall back to GitHub Releases API.
     // Always verify strict GitHub repo URL pinning and require the .sha256 sidecar from GitHub.
     var assets = release.assets;
-    ReleaseAsset? appImageAsset = _findAsset(assets, expectedName);
+    ReleaseAsset? binaryAsset = _findAsset(assets, expectedName);
     ReleaseAsset? sidecarAsset = _findAsset(assets, expectedShaName);
 
-    if (appImageAsset != null &&
+    if (binaryAsset != null &&
         !isPinnedGitHubReleaseAssetUri(
-          appImageAsset.url,
+          binaryAsset.url,
           repo: repo,
           version: targetVersion,
           assetName: expectedName,
@@ -481,9 +520,9 @@ final class Updater {
       return;
     }
 
-    final feedInlineSha = appImageAsset?.sha256;
+    final feedInlineSha = binaryAsset?.sha256;
 
-    if (appImageAsset == null || sidecarAsset == null) {
+    if (binaryAsset == null || sidecarAsset == null) {
       final gh = await _fetchGitHubLatestRelease(targetVersion);
       if (gh.errorCode != null) {
         _recordAttempt(targetVersion, 'failed:${gh.errorCode}');
@@ -491,17 +530,17 @@ final class Updater {
         return;
       }
       assets = gh.release!.assets;
-      appImageAsset = _findAsset(assets, expectedName);
+      binaryAsset = _findAsset(assets, expectedName);
       sidecarAsset = _findAsset(assets, expectedShaName);
     }
 
-    if (appImageAsset == null) {
+    if (binaryAsset == null) {
       _recordAttempt(targetVersion, 'failed:asset_missing');
       sink.add(UpdateFailed('asset_missing', 'Expected release asset $expectedName was not found.'));
       return;
     }
     if (!isPinnedGitHubReleaseAssetUri(
-      appImageAsset.url,
+      binaryAsset.url,
       repo: repo,
       version: targetVersion,
       assetName: expectedName,
@@ -510,7 +549,7 @@ final class Updater {
       sink.add(const UpdateFailed('disallowed_host', 'Release download URL is not pinned to this repository on GitHub.'));
       return;
     }
-    if (appImageAsset.size > maxUpdateBinaryBytes) {
+    if (binaryAsset.size > maxUpdateBinaryBytes) {
       _recordAttempt(targetVersion, 'failed:asset_too_large');
       sink.add(const UpdateFailed('asset_too_large', 'Release asset exceeds the 512 MiB safety limit.'));
       return;
@@ -558,7 +597,7 @@ final class Updater {
     }
 
     // Cross-check any inline hash (from releases.php and/or GitHub release digest) against the sidecar.
-    final ghInlineSha = appImageAsset.sha256;
+    final ghInlineSha = binaryAsset.sha256;
     if (feedInlineSha != null && !constantTimeEqualsHex(feedInlineSha, sidecarSha)) {
       _recordAttempt(targetVersion, 'failed:checksum_mismatch');
       sink.add(const UpdateFailed('checksum_mismatch', 'Inline SHA-256 and .sha256 sidecar do not match.'));
@@ -571,29 +610,50 @@ final class Updater {
     }
     final expectedSha = sidecarSha;
 
-    final downloadCap = appImageAsset.size > 0
-        ? min(appImageAsset.size, maxUpdateBinaryBytes)
+    final downloadCap = binaryAsset.size > 0
+        ? min(binaryAsset.size, maxUpdateBinaryBytes)
         : maxUpdateBinaryBytes;
-    final downloadUrl = appImageAsset.url;
+    final downloadUrl = binaryAsset.url;
 
-    sink.add(UpdateDownloading(0, appImageAsset.size));
+    sink.add(UpdateDownloading(0, binaryAsset.size));
 
     try {
-      await atomicSwapAppImage(
-        appImagePath: appImagePath,
-        expectedSha256: expectedSha,
-        euid: _installProbe.effectiveUid,
-        verifySignature: verifySignature,
-        debugBeforeSwapHook: debugBeforeSwapHook,
-        onVerifying: () => sink.add(const UpdateVerifying()),
-        onInstalling: () => sink.add(const UpdateInstalling()),
-        streamBody: (writeChunk) => _downloader(
-          downloadUrl,
-          maxBytes: downloadCap,
-          onChunk: writeChunk,
-          onProgress: (got, total) => sink.add(UpdateDownloading(got, total)),
-        ),
+      Future<void> download(void Function(List<int>) writeChunk) => _downloader(
+        downloadUrl,
+        maxBytes: downloadCap,
+        onChunk: writeChunk,
+        onProgress: (got, total) => sink.add(UpdateDownloading(got, total)),
       );
+      if (windows != null) {
+        final staged = await stageWindowsUpdate(
+          target: windows,
+          version: targetVersion,
+          current: app.version,
+          expectedSha256: expectedSha,
+          size: binaryAsset.size,
+          verifySignature: verifySignature,
+          onVerifying: () => sink.add(const UpdateVerifying()),
+          onInstalling: () => sink.add(const UpdateInstalling()),
+          streamBody: download,
+        );
+        if (canUpdate?.call() == false) {
+          staged.work.deleteSync(recursive: true);
+          sink.add(busy);
+          return;
+        }
+        _pendingWindows = staged;
+      } else {
+        await atomicSwapAppImage(
+          appImagePath: appImagePath,
+          expectedSha256: expectedSha,
+          euid: _installProbe.effectiveUid,
+          verifySignature: verifySignature,
+          debugBeforeSwapHook: debugBeforeSwapHook,
+          onVerifying: () => sink.add(const UpdateVerifying()),
+          onInstalling: () => sink.add(const UpdateInstalling()),
+          streamBody: download,
+        );
+      }
     } on UpdateSwapException catch (e) {
       _recordAttempt(targetVersion, 'failed:${e.code}');
       sink.add(UpdateFailed(e.code, e.message));
@@ -605,11 +665,11 @@ final class Updater {
     }
 
     _recordAttempt(targetVersion, 'ok', pendingFrom: app.version, pendingTarget: targetVersion);
-    _pendingRelaunchPath = appImagePath;
+    if (windows == null) _pendingRelaunchPath = appImagePath;
     sink.add(const UpdateRestarting());
   }
 
-  /// Launches the replaced AppImage in a detached session with sanitized environment variables
+  /// Starts the Windows handoff helper or launches the replaced AppImage in a detached session with sanitized environment variables
   /// and loop-guard markers (`MAPRISMA_UPDATED_FROM`, `MAPRISMA_UPDATE_JOB`).
   ///
   /// Returns `true` when the caller should exit (a new process was spawned, or `app.isTray`
@@ -617,6 +677,23 @@ final class Updater {
   /// was spawned (e.g. after a non-AppImage `customUpdate`), so the caller should prompt the
   /// user to restart manually rather than quitting unexpectedly.
   Future<bool> relaunch() async {
+    final windows = _pendingWindows;
+    if (windows != null) {
+      final system = _env['SystemRoot'] ?? r'C:\Windows';
+      final helper = p.join(system, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+      _pendingWindows = null;
+      try {
+        await _spawnDetached(
+          helper,
+          const ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-Command', windowsUpdateScript],
+          {..._sanitizedChildEnv(), ...windows.parameters},
+        );
+        return true;
+      } catch (_) {
+        if (windows.work.existsSync()) windows.work.deleteSync(recursive: true);
+        rethrow;
+      }
+    }
     if (app.isTray) return true;
     final target = _pendingRelaunchPath ?? (_mode == InstallMode.appImage ? _env['APPIMAGE'] : null);
     if (target == null || target.isEmpty) return false;
@@ -651,6 +728,7 @@ final class Updater {
   }
 
   String? _settingsCommand(String command) {
+    if (_isWindows) return null;
     if (_operatingSystem != 'linux') return _which(command);
     if (!settingsManagesApp(app, _installProbe.exePath, _mode, _env)) return null;
     // Desktop launchers often omit ~/.local/bin from PATH.
@@ -736,7 +814,7 @@ final class Updater {
       ..remove('MAPRISMA_UPDATE_TARGET')
       ..remove('MAPRISMA_UPDATE_JOB');
 
-    if (hasAppDir) {
+    if (hasAppDir && !_isWindows) {
       const listVars = [
         'LD_LIBRARY_PATH',
         'PATH',
@@ -980,7 +1058,7 @@ final class Updater {
       }
     }
 
-    if (!hasAssetsForCurrentPlatform(assets, operatingSystem: _operatingSystem)) {
+    if (!_hasPlatformAssets(assets)) {
       return null;
     }
 
@@ -999,7 +1077,10 @@ final class Updater {
       return (release: null, errorCode: 'no_repo', errorMessage: 'App has no public repository.');
     }
 
-    final url = 'https://api.github.com/repos/$repo/releases/latest';
+    // The latest release can be Linux-only. Windows checks a bounded list,
+    // or retrieves a specific tag when verifying a feed's missing sidecar.
+    final endpoint = !_isWindows ? '/latest' : expectedVersion == null ? '?per_page=20' : '/tags/v$expectedVersion';
+    final url = 'https://api.github.com/repos/$repo/releases$endpoint';
     final now = _clock().toUtc();
 
     try {
@@ -1011,7 +1092,7 @@ final class Updater {
           'Accept': 'application/vnd.github+json',
           'X-GitHub-Api-Version': '2022-11-28',
         },
-        maxBytes: maxUpdateApiBytes,
+        maxBytes: _isWindows ? 4 * maxUpdateApiBytes : maxUpdateApiBytes,
       );
 
       if (reply.status == 403 || reply.status == 429) {
@@ -1039,48 +1120,21 @@ final class Updater {
       }
 
       final decoded = jsonDecode(reply.body);
-      if (decoded is! Map<String, dynamic>) {
-        return (release: null, errorCode: 'invalid_release', errorMessage: 'Invalid GitHub release JSON.');
+      if (_isWindows && expectedVersion == null) {
+        if (decoded is! List) {
+          return (release: null, errorCode: 'invalid_release', errorMessage: 'Invalid GitHub releases list.');
+        }
+        ReleaseInfo? newest;
+        for (final entry in decoded) {
+          final release = _parseGitHubRelease(entry, repo, null).release;
+          if (release != null && _hasPlatformAssets(release.assets) &&
+              (newest == null || isNewerStableVersion(release.version, newest.version))) {
+            newest = release;
+          }
+        }
+        return (release: newest, errorCode: null, errorMessage: null);
       }
-      if (decoded['prerelease'] == true || decoded['draft'] == true) {
-        return (release: null, errorCode: 'prerelease_refused', errorMessage: 'Pre-release versions are refused.');
-      }
-      final tagRaw = decoded['tag_name'];
-      final ghVer = tagRaw is String ? SemVer.tryParse(tagRaw) : null;
-      if (ghVer == null || ghVer.isPreRelease || (expectedVersion != null && ghVer.normalized != expectedVersion)) {
-        return (
-          release: null,
-          errorCode: 'version_mismatch',
-          errorMessage: 'Release version does not match GitHub tag_name.',
-        );
-      }
-
-      final rawAssets = decoded['assets'];
-      final assets = <ReleaseAsset>[
-        if (rawAssets is List)
-          for (final item in rawAssets)
-            if (item is Map)
-              // GitHub's url is an API resource. Only browser_download_url
-              // points to the pinned, user-downloadable release file.
-              if (ReleaseAsset.fromJson({...item, 'url': item['browser_download_url']}) case final asset?)
-                if (isPinnedGitHubReleaseAssetUri(
-                  asset.url,
-                  repo: repo,
-                  version: ghVer.normalized,
-                  assetName: asset.name,
-                ))
-                  asset,
-      ];
-
-      return (
-        release: ReleaseInfo(
-          version: ghVer.normalized,
-          releaseUrl: Uri.https('github.com', '/$repo/releases/tag/v${ghVer.normalized}'),
-          assets: List.unmodifiable(assets),
-        ),
-        errorCode: null,
-        errorMessage: null,
-      );
+      return _parseGitHubRelease(decoded, repo, expectedVersion);
     } on FetchError catch (e) {
       return (release: null, errorCode: 'network_error', errorMessage: e.message);
     } on Object catch (e) {
@@ -1092,6 +1146,53 @@ final class Updater {
     }
   }
 
+  ({ReleaseInfo? release, String? errorCode, String? errorMessage}) _parseGitHubRelease(
+    Object? decoded,
+    String repo,
+    String? expectedVersion,
+  ) {
+    if (decoded is! Map<String, dynamic>) {
+      return (release: null, errorCode: 'invalid_release', errorMessage: 'Invalid GitHub release JSON.');
+    }
+    if (decoded['prerelease'] == true || decoded['draft'] == true) {
+      return (release: null, errorCode: 'prerelease_refused', errorMessage: 'Pre-release versions are refused.');
+    }
+    final tagRaw = decoded['tag_name'];
+    final ghVer = tagRaw is String ? SemVer.tryParse(tagRaw) : null;
+    if (ghVer == null || ghVer.isPreRelease || (expectedVersion != null && ghVer.normalized != expectedVersion)) {
+      return (
+        release: null,
+        errorCode: 'version_mismatch',
+        errorMessage: 'Release version does not match GitHub tag_name.',
+      );
+    }
+    final rawAssets = decoded['assets'];
+    final assets = <ReleaseAsset>[
+      if (rawAssets is List)
+        for (final item in rawAssets)
+          if (item is Map)
+            // GitHub's url is an API resource. Only browser_download_url
+            // points to the pinned, user-downloadable release file.
+            if (ReleaseAsset.fromJson({...item, 'url': item['browser_download_url']}) case final asset?)
+              if (isPinnedGitHubReleaseAssetUri(
+                asset.url,
+                repo: repo,
+                version: ghVer.normalized,
+                assetName: asset.name,
+              ))
+                asset,
+    ];
+    return (
+      release: ReleaseInfo(
+        version: ghVer.normalized,
+        releaseUrl: Uri.https('github.com', '/$repo/releases/tag/v${ghVer.normalized}'),
+        assets: List.unmodifiable(assets),
+      ),
+      errorCode: null,
+      errorMessage: null,
+    );
+  }
+
   ReleaseAsset? _findAsset(List<ReleaseAsset> assets, String exactName) {
     for (final a in assets) {
       if (a.name == exactName) return a;
@@ -1100,13 +1201,13 @@ final class Updater {
   }
 
   ReleaseInfo? _releaseFromCache(AppUpdateCache? cache) {
-    if (_unknownLinuxBuild || cache == null || cache.latest == null) return null;
+    if (_unknownBuild || cache == null || cache.latest == null) return null;
     if (!isNewerStableVersion(cache.latest!, app.version)) return null;
     final uri = cache.releaseUrl;
     if (uri == null || !isAllowedReleasePageUri(uri, extraAllowedHosts: extraAllowedHosts)) {
       return null;
     }
-    if (!hasAssetsForCurrentPlatform(cache.assets, operatingSystem: _operatingSystem)) {
+    if (!_hasPlatformAssets(cache.assets)) {
       return null;
     }
     return ReleaseInfo(version: cache.latest!, releaseUrl: uri, assets: cache.assets);
@@ -1126,7 +1227,7 @@ final class Updater {
       latest: latest,
       skippedVersion: cache?.skipped,
       lastAttempt: cache?.lastAttempt,
-      hasCustomUpdate: customUpdate != null,
+      hasCustomUpdate: customUpdate != null || _windows != null,
       which: _settingsCommand,
       extraAllowedHosts: extraAllowedHosts,
     );
@@ -1208,6 +1309,7 @@ final class Updater {
       executable,
       arguments,
       mode: ProcessStartMode.detached,
+      workingDirectory: Platform.isWindows ? environment['MP_UPDATE_WORK'] : null,
       environment: environment,
       includeParentEnvironment: false,
     );

@@ -1,4 +1,4 @@
-/// Linux installation metadata used to identify the running app and its manager.
+/// Installation metadata used to identify the running app and its manager.
 library;
 
 import 'dart:convert';
@@ -29,10 +29,10 @@ Map<String, dynamic>? _readObject(String path, int maxBytes) {
   }
 }
 
-/// Reads Flutter's build metadata beside the Linux executable, including inside
+/// Reads Flutter's build metadata beside the executable, including inside
 /// an AppImage. A development run or an older bundle may have no manifest.
 String readInstalledAppVersion({required String fallback, String? executable}) {
-  if (!Platform.isLinux) return fallback;
+  if (!Platform.isLinux && !Platform.isWindows) return fallback;
   final dir = p.dirname(executable ?? Platform.resolvedExecutable);
   final data = _readObject(p.join(dir, 'data', 'flutter_assets', 'version.json'), 4096);
   final version = data?['version'];
@@ -59,4 +59,66 @@ bool settingsManagesApp(UpdateApp app, String exe, InstallMode mode, Map<String,
   }
   final paths = receipt['paths'];
   return paths is List && paths.any((entry) => entry is Map && entry['path'] == exe);
+}
+
+enum WindowsInstall { installer, managed, portable }
+
+const windowsReceipt = '.maprisma-settings.json';
+
+/// Restrict automatic updates to recognized Flutter bundles. Managed updates
+/// additionally require an exact receipt and layout, never just a marker file.
+final class WindowsTarget {
+  WindowsTarget._(this.kind, this.exe, this.repo, this.asset, this.root);
+
+  final WindowsInstall kind;
+  final String exe;
+  final String repo;
+  final String asset;
+  final Directory root;
+
+  static WindowsTarget? detect(UpdateApp app, String exe, Map<String, String> env) {
+    final local = env['LOCALAPPDATA'];
+    if (local == null || !p.isAbsolute(local) || !p.isAbsolute(exe)) return null;
+    final repo = app.repo?.split('/').last;
+    if (!const {'settings', 'maprisma', 'ai-monitor', 'radio', 'mail', 'chords'}.contains(repo) ||
+        repo == null ||
+        app.repo != 'maprisma/$repo') {
+      return null;
+    }
+    final name = repo == 'maprisma' ? 'maprisma' : 'maprisma_${repo.replaceAll('-', '_')}';
+    if (p.basename(exe).toLowerCase() != '$name.exe') return null;
+    final dir = p.dirname(exe);
+    bool regular(String file) =>
+        FileSystemEntity.typeSync(p.join(dir, file), followLinks: false) == FileSystemEntityType.file;
+    if (!regular(p.basename(exe)) || !regular('flutter_windows.dll') || !regular(p.join('data', 'app.so'))) return null;
+    final apps = Directory(p.join(local, 'Maprisma', 'Settings', 'Apps'));
+    final zip = '${app.assetPrefix}-Windows-x64.zip';
+    if (p.equals(dir, p.join(apps.path, repo))) {
+      final receipt = _readObject(p.join(dir, windowsReceipt), 4096);
+      if (receipt?['repo'] != repo ||
+          receipt?['tag'] != 'v${SemVer.tryParse(app.version)?.normalized}' ||
+          FileSystemEntity.typeSync(dir, followLinks: false) != FileSystemEntityType.directory ||
+          FileSystemEntity.typeSync(apps.path, followLinks: false) != FileSystemEntityType.directory) {
+        return null;
+      }
+      return WindowsTarget._(WindowsInstall.managed, exe, repo, zip, apps);
+    }
+    if (p.isWithin(apps.path, dir) || regular(windowsReceipt)) return null;
+    if (regular('unins000.exe') && regular('unins000.dat')) {
+      return WindowsTarget._(
+        WindowsInstall.installer,
+        exe,
+        repo,
+        '${app.assetPrefix}-Setup-Windows-x64.exe',
+        Directory(p.join(local, 'Maprisma', 'Updates')),
+      );
+    }
+    return WindowsTarget._(
+      WindowsInstall.portable,
+      exe,
+      repo,
+      zip,
+      Directory(p.join(local, 'Maprisma', 'Portable', repo)),
+    );
+  }
 }

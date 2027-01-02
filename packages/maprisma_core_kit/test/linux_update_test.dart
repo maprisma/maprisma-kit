@@ -150,10 +150,10 @@ void main() {
     expect(UpdateStore(paths).readAppCache('theme')?.backoffUntil, isNotNull);
   });
 
-  test('fallback remains Linux-specific', () async {
+  test('fallback is limited to Windows and Linux', () async {
     replies[defaultReleasesUrl] = Reply(503, '');
     replies[api] = github('0.8.19', suffix: 'Windows.exe');
-    expect((await makeUpdater(os: 'windows').checkNow(force: true)).hasUpdate, isFalse);
+    expect((await makeUpdater(os: 'macos').checkNow(force: true)).hasUpdate, isFalse);
   });
 
   test('Settings must own this exact executable, even when PATH omits user bin', () async {
