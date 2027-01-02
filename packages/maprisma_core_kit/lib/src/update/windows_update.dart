@@ -169,7 +169,8 @@ function Start-File($file, $folder, $arguments) {
   return [System.Diagnostics.Process]::Start($info)
 }
 function Start-App($folder) {
-  [void](Start-File (Join-Path $folder $env:MP_UPDATE_EXE) $folder '')
+  $app = Start-File (Join-Path $folder $env:MP_UPDATE_EXE) $folder ''
+  if ($env:GITHUB_ACTIONS -eq 'true') { [void]$app.WaitForExit(3000) }
 }
 try {
   Set-Location -LiteralPath $work
@@ -202,14 +203,20 @@ try {
     Start-App $stage
   }
 } catch {
-  if ($env:GITHUB_ACTIONS -eq 'true') { throw }
+  if ($env:GITHUB_ACTIONS -eq 'true') {
+    [Console]::Error.WriteLine($_.Exception.Message + $_.ScriptStackTrace)
+    exit 1
+  }
   Add-Type -AssemblyName System.Windows.Forms
   [void][System.Windows.Forms.MessageBox]::Show($_.Exception.Message, 'Maprisma Update')
   exit 1
 } finally {
   if ($kind -ne 'portable') {
-    Set-Location -LiteralPath (Split-Path -Parent $work)
+    $container = [IO.Path]::GetDirectoryName($work)
+    [Environment]::CurrentDirectory = $container
+    Set-Location -LiteralPath $container
     Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
   }
 }
+exit 0
 ''';
