@@ -9,13 +9,14 @@ import 'dart:math';
 import 'package:path/path.dart' as p;
 
 import '../clock/clock.dart';
-import '../files/paths.dart' show detectDesktop;
+import '../files/paths.dart' show detectDesktop, userHome;
 import '../files/private_files.dart' show whichCommand;
 import '../net/http.dart';
 import '../process/runner.dart';
 import 'appimage_swap.dart';
 import 'compat.dart';
 import 'install_mode.dart';
+import 'installed.dart';
 import 'models.dart';
 import 'network.dart';
 import 'store.dart';
@@ -152,6 +153,9 @@ final class Updater {
     multi.onCancel = sub.cancel;
   });
 
+  // 0.0.0-dev denotes a missing bundle version, not an installed old release.
+  bool get _unknownLinuxBuild => _operatingSystem == 'linux' && app.version == '0.0.0-dev';
+
   /// Latest emitted [UpdateStatus].
   UpdateStatus get current => _current;
 
@@ -238,7 +242,7 @@ final class Updater {
     final etags = <String, String>{};
 
     // 1. Check public releases feed when the app has a public repo.
-    if (app.repo != null) {
+    if (app.repo != null && !_unknownLinuxBuild) {
       final feedRes = await _fetchSharedJsonFeed(
         url: releasesUrl,
         force: force,
@@ -249,8 +253,41 @@ final class Updater {
       if (feedRes.etag != null) etags['releases'] = feedRes.etag!;
       if (feedRes.backoffUntil != null) backoffUntil = feedRes.backoffUntil;
       if (feedRes.error != null) error = feedRes.error;
-      if (feedRes.body != null) {
-        latest = _parseReleaseFromFeed(feedRes.body!, app.repo!);
+      final feed = feedRes.body;
+      final repos = feed?['repos'];
+      final entry = repos is Map ? repos[app.repo] : null;
+      final timestamp = feed?['updatedAt'];
+      final updated = timestamp is String ? DateTime.tryParse(timestamp) : null;
+      final stale = feedRes.error != null || feed?['stale'] == true || feed?['rateLimited'] == true ||
+          feed?['ok'] == false || entry is! Map || entry['version'] is! String ||
+          SemVer.tryParse(entry['version'] as String) == null ||
+          (updated != null && now.difference(updated) > sharedFeedCacheTtl);
+      if (_operatingSystem == 'linux' && (stale || (force && updated != null))) {
+        // A shared feed can return HTTP 200 with stale data when the server
+        // hits its GitHub quota. A manual check also bypasses the catalog's TTL.
+        final gh = await _fetchGitHubLatestRelease();
+        final release = gh.release;
+        if (release != null) {
+          error = null;
+          backoffUntil = null;
+          latest = isNewerStableVersion(release.version, app.version) &&
+                  release.assets.isNotEmpty &&
+                  hasAssetsForCurrentPlatform(release.assets, operatingSystem: _operatingSystem)
+              ? release
+              : null;
+        } else {
+          error = gh.errorMessage;
+          if (gh.errorCode == 'rate_limited') {
+            backoffUntil = _store.readAppCache(app.id)?.backoffUntil ?? backoffUntil;
+          }
+          // Preserve a previously verified update across a transient outage.
+          final candidate = feed == null ? null : _parseReleaseFromFeed(feed, app.repo!);
+          if (candidate != null && (latest == null || isNewerStableVersion(candidate.version, latest.version))) {
+            latest = candidate;
+          }
+        }
+      } else if (feed != null) {
+        latest = _parseReleaseFromFeed(feed, app.repo!);
       }
     } else {
       latest = null;
@@ -453,7 +490,7 @@ final class Updater {
         sink.add(UpdateFailed(gh.errorCode!, gh.errorMessage));
         return;
       }
-      assets = gh.assets;
+      assets = gh.release!.assets;
       appImageAsset = _findAsset(assets, expectedName);
       sidecarAsset = _findAsset(assets, expectedShaName);
     }
@@ -613,14 +650,32 @@ final class Updater {
     await _spawnDetached(xdgOpen, [uri.toString()], _sanitizedChildEnv());
   }
 
-  /// Launches `maprisma-settings-core update <catalogId>` detached when installed.
-  Future<void> launchSettingsUpdate() async {
-    final cli = _which('maprisma-settings-core');
-    if (cli == null) {
-      await openReleasePage();
-      return;
+  String? _settingsCommand(String command) {
+    if (_operatingSystem != 'linux') return _which(command);
+    if (!settingsManagesApp(app, _installProbe.exePath, _mode, _env)) return null;
+    // Desktop launchers often omit ~/.local/bin from PATH.
+    final home = userHome(_env);
+    if (home != '/' && p.isAbsolute(home)) {
+      final local = whichCommand(p.join(home, '.local', 'bin', command));
+      if (local != null) return local;
     }
-    await _spawnDetached(cli, ['update', app.catalogId], _sanitizedChildEnv());
+    final path = _which(command);
+    return path != null && p.isAbsolute(path) ? path : null;
+  }
+
+  /// Starts a Settings job detached so it can finish after replacing this app.
+  /// Settings owns progress notifications and restarting the updated app.
+  Future<void> launchSettingsUpdate() async {
+    final cli = _settingsCommand('maprisma-settings-core');
+    if (cli == null || _current.action != UpdateAction.viaSettings || _disposed) {
+      throw StateError('The running app is not managed by Maprisma Settings.');
+    }
+    final env = _sanitizedChildEnv();
+    if (_operatingSystem == 'linux') {
+      env['MAPRISMA_UPDATE_FROM_APP'] = app.catalogId;
+      env['MAPRISMA_UPDATE_TARGET'] = SemVer.tryParse(_current.latest!.version)!.normalized;
+    }
+    await _spawnDetached(cli, ['update', app.catalogId], env);
   }
 
   /// Marks [version] as skipped in the per-app cache and updates [status].
@@ -677,6 +732,8 @@ final class Updater {
       ..remove('ARGV0')
       ..remove('OWD')
       ..remove('MAPRISMA_UPDATED_FROM')
+      ..remove('MAPRISMA_UPDATE_FROM_APP')
+      ..remove('MAPRISMA_UPDATE_TARGET')
       ..remove('MAPRISMA_UPDATE_JOB');
 
     if (hasAppDir) {
@@ -934,12 +991,12 @@ final class Updater {
     );
   }
 
-  Future<({List<ReleaseAsset> assets, String? errorCode, String? errorMessage})> _fetchGitHubLatestRelease(
-    String expectedVersion,
-  ) async {
+  Future<({ReleaseInfo? release, String? errorCode, String? errorMessage})> _fetchGitHubLatestRelease([
+    String? expectedVersion,
+  ]) async {
     final repo = app.repo;
     if (repo == null || !isValidUpdateRepo(repo)) {
-      return (assets: const <ReleaseAsset>[], errorCode: 'no_repo', errorMessage: 'App has no public repository.');
+      return (release: null, errorCode: 'no_repo', errorMessage: 'App has no public repository.');
     }
 
     final url = 'https://api.github.com/repos/$repo/releases/latest';
@@ -970,12 +1027,12 @@ final class Updater {
           app.id,
           fresh.copyWith(backoffUntil: backoff ?? now.add(const Duration(minutes: 15))),
         );
-        return (assets: const <ReleaseAsset>[], errorCode: 'rate_limited', errorMessage: 'GitHub API rate limit reached.');
+        return (release: null, errorCode: 'rate_limited', errorMessage: 'GitHub API rate limit reached.');
       }
 
       if (!reply.ok) {
         return (
-          assets: const <ReleaseAsset>[],
+          release: null,
           errorCode: 'github_http_${reply.status}',
           errorMessage: 'GitHub API returned HTTP ${reply.status}.',
         );
@@ -983,16 +1040,16 @@ final class Updater {
 
       final decoded = jsonDecode(reply.body);
       if (decoded is! Map<String, dynamic>) {
-        return (assets: const <ReleaseAsset>[], errorCode: 'invalid_release', errorMessage: 'Invalid GitHub release JSON.');
+        return (release: null, errorCode: 'invalid_release', errorMessage: 'Invalid GitHub release JSON.');
       }
       if (decoded['prerelease'] == true || decoded['draft'] == true) {
-        return (assets: const <ReleaseAsset>[], errorCode: 'prerelease_refused', errorMessage: 'Pre-release versions are refused.');
+        return (release: null, errorCode: 'prerelease_refused', errorMessage: 'Pre-release versions are refused.');
       }
       final tagRaw = decoded['tag_name'];
       final ghVer = tagRaw is String ? SemVer.tryParse(tagRaw) : null;
-      if (ghVer == null || ghVer.isPreRelease || ghVer.normalized != expectedVersion) {
+      if (ghVer == null || ghVer.isPreRelease || (expectedVersion != null && ghVer.normalized != expectedVersion)) {
         return (
-          assets: const <ReleaseAsset>[],
+          release: null,
           errorCode: 'version_mismatch',
           errorMessage: 'Release version does not match GitHub tag_name.',
         );
@@ -1002,22 +1059,33 @@ final class Updater {
       final assets = <ReleaseAsset>[
         if (rawAssets is List)
           for (final item in rawAssets)
-            if (ReleaseAsset.fromJson(item) case final asset?)
-              if (isPinnedGitHubReleaseAssetUri(
-                asset.url,
-                repo: repo,
-                version: expectedVersion,
-                assetName: asset.name,
-              ))
-                asset,
+            if (item is Map)
+              // GitHub's url is an API resource. Only browser_download_url
+              // points to the pinned, user-downloadable release file.
+              if (ReleaseAsset.fromJson({...item, 'url': item['browser_download_url']}) case final asset?)
+                if (isPinnedGitHubReleaseAssetUri(
+                  asset.url,
+                  repo: repo,
+                  version: ghVer.normalized,
+                  assetName: asset.name,
+                ))
+                  asset,
       ];
 
-      return (assets: assets, errorCode: null, errorMessage: null);
+      return (
+        release: ReleaseInfo(
+          version: ghVer.normalized,
+          releaseUrl: Uri.https('github.com', '/$repo/releases/tag/v${ghVer.normalized}'),
+          assets: List.unmodifiable(assets),
+        ),
+        errorCode: null,
+        errorMessage: null,
+      );
     } on FetchError catch (e) {
-      return (assets: const <ReleaseAsset>[], errorCode: 'network_error', errorMessage: e.message);
+      return (release: null, errorCode: 'network_error', errorMessage: e.message);
     } on Object catch (e) {
       return (
-        assets: const <ReleaseAsset>[],
+        release: null,
         errorCode: 'network_error',
         errorMessage: sanitizeCompatText('$e', maxLength: 160),
       );
@@ -1032,7 +1100,7 @@ final class Updater {
   }
 
   ReleaseInfo? _releaseFromCache(AppUpdateCache? cache) {
-    if (cache == null || cache.latest == null) return null;
+    if (_unknownLinuxBuild || cache == null || cache.latest == null) return null;
     if (!isNewerStableVersion(cache.latest!, app.version)) return null;
     final uri = cache.releaseUrl;
     if (uri == null || !isAllowedReleasePageUri(uri, extraAllowedHosts: extraAllowedHosts)) {
@@ -1059,7 +1127,7 @@ final class Updater {
       skippedVersion: cache?.skipped,
       lastAttempt: cache?.lastAttempt,
       hasCustomUpdate: customUpdate != null,
-      which: _which,
+      which: _settingsCommand,
       extraAllowedHosts: extraAllowedHosts,
     );
     return UpdateStatus(

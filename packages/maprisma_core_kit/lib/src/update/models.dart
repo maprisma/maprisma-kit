@@ -87,6 +87,9 @@ final class UpdateApp {
     if (repo != null && !isValidUpdateRepo(repo)) {
       throw ArgumentError.value(repo, 'repo', 'Repo must match ^maprisma/[a-z0-9._-]+\$');
     }
+    if (!_validIdPattern.hasMatch(this.catalogId)) {
+      throw ArgumentError.value(catalogId, 'catalogId', 'Invalid Settings catalog id');
+    }
     if (!_validAssetPrefixPattern.hasMatch(assetPrefix)) {
       throw ArgumentError.value(assetPrefix, 'assetPrefix', 'Invalid asset prefix');
     }

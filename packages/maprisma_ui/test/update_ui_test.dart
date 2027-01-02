@@ -252,6 +252,51 @@ void main() {
     updater.dispose();
   });
 
+  testWidgets('managed Linux updates report when Settings starts or fails to launch', (tester) async {
+    final exe = '${tmp.path}/.local/lib/maprisma-theme/maprisma-theme';
+    final receipt = File('${tmp.path}/.local/state/maprisma-settings/installed/theme.json');
+    receipt.parent.createSync(recursive: true);
+    receipt.writeAsStringSync(jsonEncode({
+      'schema': 1,
+      'id': 'theme',
+      'paths': [{'path': exe}],
+    }));
+    var launches = 0;
+    final updater = Updater(
+      UpdateApp(id: 'theme', repo: 'maprisma/theme', assetPrefix: 'Maprisma-Theme', version: '0.8.16'),
+      fetcher: _MockFetcher({
+        defaultReleasesUrl: Reply(200, '{"repos":{"maprisma/theme":{"version":"v0.8.17"}}}'),
+        defaultCompatFeedUrl: Reply(200, '{"schema":1,"advisories":[]}'),
+      }),
+      paths: makePaths('managed'),
+      environment: {'HOME': tmp.path},
+      exePath: exe,
+      which: (cmd) => cmd == 'maprisma-settings-core' ? '/usr/bin/$cmd' : null,
+      processRunner: FakeProcessRunner(),
+      spawnDetached: (_, args, env) async {
+        expect(args, ['update', 'theme']);
+        expect(env['MAPRISMA_UPDATE_TARGET'], '0.8.17');
+        if (++launches > 1) throw const ProcessException('cli', []);
+      },
+    );
+    addTearDown(updater.dispose);
+    await updater.checkNow(force: true);
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(body: ListView(children: [UpdateSettingsSection(updater: updater)])),
+    ));
+    await tester.pumpAndSettle();
+    expect(find.text('Update now'), findsOneWidget);
+    for (final message in [
+      'Update started in Maprisma Settings.',
+      'Could not start the update in Maprisma Settings.',
+    ]) {
+      await tester.tap(find.byKey(const ValueKey('maprisma-update-action-now')));
+      await tester.pumpAndSettle();
+      expect(find.text(message), findsOneWidget);
+    }
+    expect(launches, 2);
+  }, skip: !Platform.isLinux);
+
   testWidgets('pacmanHint uses short "How to update" label and shows full hint in SnackBar', (tester) async {
     final fetcher = _MockFetcher({
       defaultReleasesUrl: Reply(
