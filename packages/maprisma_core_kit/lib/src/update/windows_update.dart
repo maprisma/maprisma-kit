@@ -159,8 +159,17 @@ $current = $env:MP_UPDATE_ORIGINAL
 $stage = Join-Path $work 'app'
 $backup = $env:MP_UPDATE_BACKUP
 $kind = $env:MP_UPDATE_KIND
+# Start-Process treats brackets in some paths as wildcards on Windows PowerShell.
+function Start-File($file, $folder, $arguments) {
+  $info = New-Object System.Diagnostics.ProcessStartInfo
+  $info.FileName = $file
+  $info.WorkingDirectory = $folder
+  $info.Arguments = $arguments
+  $info.UseShellExecute = $true
+  return [System.Diagnostics.Process]::Start($info)
+}
 function Start-App($folder) {
-  Start-Process -FilePath (Join-Path $folder $env:MP_UPDATE_EXE) -WorkingDirectory $folder
+  [void](Start-File (Join-Path $folder $env:MP_UPDATE_EXE) $folder '')
 }
 try {
   Set-Location -LiteralPath $work
@@ -172,7 +181,7 @@ try {
       throw 'Windows Setup checksum changed.'
     }
     $dir = '/DIR=' + [char]34 + $current + [char]34
-    $setup = Start-Process -FilePath $package -ArgumentList $dir -WorkingDirectory $work -PassThru
+    $setup = Start-File $package $work $dir
     $setup.WaitForExit()
     if ($setup.ExitCode -ne 0) { throw 'Setup did not complete.' }
   } elseif ($kind -eq 'managed') {
@@ -193,6 +202,7 @@ try {
     Start-App $stage
   }
 } catch {
+  if ($env:GITHUB_ACTIONS -eq 'true') { throw }
   Add-Type -AssemblyName System.Windows.Forms
   [void][System.Windows.Forms.MessageBox]::Show($_.Exception.Message, 'Maprisma Update')
   exit 1
