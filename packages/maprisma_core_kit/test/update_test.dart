@@ -651,7 +651,12 @@ void main() {
             'prerelease': false,
             'draft': false,
             'assets': [
-              {'name': assetName, 'size': newBytes.length, 'browser_download_url': pinnedAssetUrl},
+              {
+                'name': assetName,
+                'size': newBytes.length,
+                'url': 'https://api.github.com/repos/maprisma/launcher/releases/assets/123',
+                'browser_download_url': pinnedAssetUrl,
+              },
               {'name': sidecarName, 'size': 100, 'browser_download_url': pinnedSidecarUrl},
             ],
           }),
@@ -845,8 +850,9 @@ void main() {
 
       await updater.checkNow(force: true);
       await updater.openReleasePage();
-      await updater.launchSettingsUpdate();
-      expect(spawned.length, 2);
+      // An unrelated system package cannot be passed to the Settings CLI.
+      await expectLater(updater.launchSettingsUpdate(), throwsStateError);
+      expect(spawned.length, 1);
 
       for (final call in spawned) {
         expect(call.env.containsKey('APPIMAGE'), isFalse);
@@ -869,7 +875,7 @@ void main() {
       expect(events.last, isA<UpdateRestarting>());
       final didSpawn = await updater.relaunch();
       expect(didSpawn, isFalse);
-      expect(spawned.length, 2);
+      expect(spawned.length, 1);
     });
 
     test('M7: preserves unknown updates.json fields & auto_install, and refuses overwriting schema > 1', () async {

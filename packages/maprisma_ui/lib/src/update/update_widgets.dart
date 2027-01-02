@@ -141,7 +141,9 @@ class _UpdateHeaderButtonState extends State<UpdateHeaderButton> {
                   child: Row(
                     children: [
                       Icon(
-                        status.action == UpdateAction.updateNow ? Icons.download : Icons.open_in_new,
+                        status.action == UpdateAction.updateNow || status.action == UpdateAction.viaSettings
+                            ? Icons.download
+                            : Icons.open_in_new,
                         size: 16,
                         color: color,
                       ),
@@ -599,7 +601,19 @@ Future<void> _triggerPrimaryAction(
     case UpdateAction.updateNow:
       await showUpdateProgressDialog(context, updater, language: language, onExit: onExit);
     case UpdateAction.viaSettings:
-      await updater.launchSettingsUpdate();
+      final messenger = ScaffoldMessenger.maybeOf(context);
+      String message;
+      try {
+        await updater.launchSettingsUpdate();
+        message = s.tr('Update started in Maprisma Settings.');
+      } on Object {
+        message = s.tr('Could not start the update in Maprisma Settings.');
+      }
+      if (messenger != null && messenger.mounted) {
+        messenger
+          ..hideCurrentSnackBar()
+          ..showSnackBar(SnackBar(content: Text(message)));
+      }
     case UpdateAction.openReleasePage:
       await updater.openReleasePage();
     case UpdateAction.pacmanHint:
@@ -618,7 +632,7 @@ Future<void> _triggerPrimaryAction(
 
 String? _primaryActionLabel(UpdateStrings s, UpdateStatus status) => switch (status.action) {
   UpdateAction.updateNow => s.tr('Update now'),
-  UpdateAction.viaSettings => s.tr('Update with Maprisma Settings'),
+  UpdateAction.viaSettings => s.tr('Update now'),
   UpdateAction.openReleasePage => s.tr('Open release page'),
   UpdateAction.pacmanHint => s.tr('How to update'),
   UpdateAction.none => null,
@@ -635,6 +649,7 @@ String _statusHeadline(UpdateStrings s, UpdateStatus status) {
   if (status.compat.state == CompatState.note) {
     return s.trf('Version {0} · Compatibility note', [status.current]);
   }
+  if (status.error != null) return s.trf('Version {0} · Update check failed', [status.current]);
   return s.trf('Version {0} · Up to date', [status.current]);
 }
 
